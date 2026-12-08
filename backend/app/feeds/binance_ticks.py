@@ -1,14 +1,15 @@
-import asyncio
+﻿import asyncio
 import csv
 import json
+import sys
 import time
 from pathlib import Path
 
 import websockets
 
 URL = "wss://stream.binance.com:9443/ws/btcusdt@trade"
-DURATION_SEC = 30
-OUT = Path("data/raw/ticks_btcusdt.csv")
+DURATION_SEC = int(sys.argv[1]) if len(sys.argv) > 1 else 30
+OUT = Path(sys.argv[2]) if len(sys.argv) > 2 else Path("data/raw/ticks_btcusdt.csv")
 
 
 async def collect():
@@ -23,8 +24,8 @@ async def collect():
                 msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=10))
                 w.writerow([msg["T"], msg["t"], msg["p"], msg["q"], msg["m"]])
                 n += 1
-                if n % 20 == 0:
-                    print(f"{n} ticks | last price {msg['p']}")
+                if n % 2000 == 0:
+                    print(f"{n} ticks | {time.time()-start:.0f}s | last {msg['p']}")
     print(f"Done. {n} ticks saved to {OUT}")
 
 
