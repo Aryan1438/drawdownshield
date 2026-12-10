@@ -1,4 +1,4 @@
-from risk_engine import Account, ONE_STEP, TWO_STEP, position_size
+from app.risk_engine import Account, ONE_STEP, TWO_STEP, TWO_STEP_NANO, position_size
 
 
 def test_two_step_static_floor():
@@ -34,3 +34,10 @@ def test_breach_and_shield():
 def test_position_size():
     assert position_size(1000, 5, 100) == 0.5
     assert position_size(-10, 5, 100) == 0
+
+
+def test_nano_25k():
+    a = Account(TWO_STEP_NANO, 25_000)
+    assert a.daily_floor == 24_250
+    assert a.max_floor == 22_500
+    assert not a.status(25_000, 24_400, funded=True)["shield_hit"]

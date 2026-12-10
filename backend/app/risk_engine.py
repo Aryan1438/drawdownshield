@@ -1,4 +1,4 @@
-"""Blue Guardian CFD risk engine (1 Step / 2 Step Standard).
+"""Blue Guardian CFD risk engine (1 Step / 2 Step Standard, 2 Step Nano).
 Rules taken from Blue Guardian's help centre, checked 10 Dec 2026."""
 from dataclasses import dataclass
 import math
@@ -13,11 +13,13 @@ class Rules:
     trailing: bool
     min_profit_days: int = 3
     profit_day: float = 0.005
-    shield: float = 0.02    # funded only: floating loss that closes trades
+    shield: float | None = 0.02  # funded only: floating loss that closes trades
 
 
 ONE_STEP = Rules("1 Step Standard", (0.09,), 0.04, 0.06, True)
 TWO_STEP = Rules("2 Step Standard", (0.08, 0.04), 0.04, 0.08, False)
+TWO_STEP_NANO = Rules("2 Step Nano", (0.08, 0.05), 0.03, 0.10, False,
+                      min_profit_days=0, shield=None)
 
 
 class Account:
@@ -56,7 +58,8 @@ class Account:
             "buffer": round(buffer, 2),
             "breached": buffer <= 0,    # touching the floor counts (conservative)
             "to_target": None if target is None else round(max(0, target - balance), 2),
-            "shield_hit": funded and balance - equity >= self.rules.shield * self.initial,
+            "shield_hit": funded and self.rules.shield is not None
+                          and balance - equity >= self.rules.shield * self.initial,
         }
 
 
