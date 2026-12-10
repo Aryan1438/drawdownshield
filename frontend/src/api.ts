@@ -1,0 +1,21 @@
+export type Risk = {
+  daily_floor: number; max_floor: number; binding: "daily" | "max";
+  buffer: number; breached: boolean; to_target: number | null;
+};
+export type Consistency = {
+  total: number; best_day: number; score_pct: number | null;
+  profit_needed: number; passes: boolean;
+};
+
+export async function post<T>(url: string, body: unknown): Promise<T> {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(`Request failed (${res.status})`);
+  return res.json();
+}
+
+export const usd = (n: number) =>
+  n.toLocaleString("en-US", { style: "currency", currency: "USD" });
