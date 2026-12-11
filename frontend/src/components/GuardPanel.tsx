@@ -1,0 +1,147 @@
+import { FormEvent, useRef, useState } from "react";
+import { GuardResult, post, usd } from "../api";
+
+const accountFields = [
+  ["initial", "Initial balance", 25_000, "0.01"],
+  ["balance", "Balance", 25_000, "0.01"],
+  ["equity", "Equity", 25_000, "0.01"],
+  ["reset_balance", "Balance at daily reset", 25_000, "0.01"],
+  ["reset_equity", "Equity at daily reset", 25_000, "0.01"],
+  ["stop_distance", "Stop distance", 5, "0.000001"],
+  ["contract_size", "Contract size", 100, "0.000001"],
+] as const;
+
+const disciplineFields = [
+  ["trades_today", "Trades taken today", 0, "1"],
+  ["loss_today", "Loss today (USD)", 0, "0.01"],
+  ["consecutive_losses", "Consecutive losses", 0, "1"],
+  ["max_trades", "Max trades per day", 3, "1"],
+  ["max_daily_loss", "Max daily loss (USD)", 300, "0.01"],
+  ["max_consec_losses", "Max consecutive losses", 2, "1"],
+  ["risk_per_trade", "Risk per trade (USD)", 100, "0.01"],
+] as const;
+
+export default function GuardPanel() {
+  const [result, setResult] = useState<GuardResult>();
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const requestId = useRef(0);
+
+  function clearVerdict() {
+    requestId.current += 1;
+    setResult(undefined);
+    setError("");
+    setLoading(false);
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const body = Object.fromEntries(new FormData(event.currentTarget));
+    const request = ++requestId.current;
+    setResult(undefined);
+    setError("");
+    setLoading(true);
+    try {
+      const response = await post<GuardResult>("/guard", body);
+      if (requestId.current === request) setResult(response);
+    } catch {
+      if (requestId.current === request) {
+        setError("Could not check this trade. Verify the values and backend connection.");
+      }
+    } finally {
+      if (requestId.current === request) setLoading(false);
+    }
+  }
+
+  return (
+    <>
+      <h2>Pre-trade guard</h2>
+      <section className="guard-panel">
+        <form onSubmit={submit} onChange={clearVerdict}>
+          <fieldset className="guard-fields">
+            <legend>Account &amp; trade</legend>
+            <label>
+              Stage
+              <select name="stage" defaultValue="funded">
+                <option value="funded">Funded</option>
+                <option value="phase1">Phase 1</option>
+                <option value="phase2">Phase 2</option>
+              </select>
+            </label>
+            {accountFields.map(([name, label, value, step]) => (
+              <label key={name}>
+                {label}
+                <input
+                  name={name}
+                  type="number"
+                  min={
+                    name === "stop_distance" || name === "contract_size"
+                      ? "0.000001"
+                      : name === "equity"
+                        ? undefined
+                        : "0.01"
+                  }
+                  step={step}
+                  defaultValue={value}
+                  required
+                />
+              </label>
+            ))}
+          </fieldset>
+          <fieldset className="guard-fields">
+            <legend>Daily limits</legend>
+            {disciplineFields.map(([name, label, value, step]) => (
+              <label key={name}>
+                {label}
+                <input
+                  name={name}
+                  type="number"
+                  min={
+                    name === "trades_today" || name === "loss_today" || name === "consecutive_losses"
+                      ? "0"
+                      : "0.01"
+                  }
+                  step={step}
+                  defaultValue={value}
+                  required
+                />
+              </label>
+            ))}
+          </fieldset>
+          <button type="submit" disabled={loading}>
+            {loading ? "Checking..." : "Check trade"}
+          </button>
+        </form>
+
+        <div className="guard-result" aria-live="polite">
+          {loading && <p className="guard-status">Checking your trade...</p>}
+          {error && <p className="guard-error" role="alert">{error}</p>}
+          {result && (
+            <div className={`guard-outcome ${result.decision.toLowerCase()}`}>
+              <span className="guard-label">Decision</span>
+              <p className="guard-decision">{result.decision}</p>
+              <div className="guard-metric">
+                <span>Position size</span>
+                <strong>{result.lots.toFixed(2)} lots</strong>
+              </div>
+              <div className="guard-metric">
+                <span>Risk budget</span>
+                <strong>{usd(result.budget)}</strong>
+              </div>
+              {result.reasons.length > 0 ? (
+                <ul className="guard-reasons">
+                  {result.reasons.map((reason) => <li key={reason}>{reason}</li>)}
+                </ul>
+              ) : (
+                <p className="guard-clear">All configured limits are within bounds.</p>
+              )}
+            </div>
+          )}
+          {!loading && !error && !result && (
+            <p className="guard-placeholder">Enter the account and trade details, then check before placing the order.</p>
+          )}
+        </div>
+      </section>
+    </>
+  );
+}

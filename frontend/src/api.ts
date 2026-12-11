@@ -6,6 +6,12 @@ export type Consistency = {
   total: number; best_day: number; score_pct: number | null;
   profit_needed: number; passes: boolean;
 };
+export type GuardResult = {
+  decision: "ALLOW" | "BLOCK";
+  lots: number;
+  budget: number;
+  reasons: string[];
+};
 
 export async function post<T>(url: string, body: unknown): Promise<T> {
   const res = await fetch(url, {

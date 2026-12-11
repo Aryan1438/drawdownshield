@@ -6,6 +6,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from .consistency import consistency, parse_daily_pnl
+from .guard import check_trade
 from .risk_engine import Account, TWO_STEP_NANO, position_size
 
 app = FastAPI(title="DrawdownShield API")
@@ -55,4 +56,20 @@ def check_consistency(j: Journal):
         daily = parse_daily_pnl(j.csv)
     except (ValueError, IndexError):
         raise HTTPException(422, "Not a journal export")
-    return consistency(daily.values())
+    return {**consistency(daily.values()), "daily": daily}
+
+
+class GuardRequest(RiskRequest):
+    stop_distance: float = Field(gt=0)
+    trades_today: int = Field(ge=0)
+    loss_today: float = Field(ge=0)
+    consecutive_losses: int = Field(ge=0)
+    max_trades: int = Field(default=3, gt=0)
+    max_daily_loss: float = Field(default=300, gt=0)
+    max_consec_losses: int = Field(default=2, gt=0)
+    risk_per_trade: float = Field(default=100, gt=0)
+
+
+@app.post("/guard")
+def guard(r: GuardRequest):
+    return check_trade(**r.model_dump())
