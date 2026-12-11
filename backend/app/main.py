@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 
 from .consistency import consistency, parse_daily_pnl
 from .guard import check_trade
-from .risk_engine import Account, TWO_STEP_NANO, position_size
+from .risk_engine import Account, TWO_STEP_NANO
 
 app = FastAPI(title="DrawdownShield API")
 
@@ -40,9 +40,6 @@ def risk(r: RiskRequest):
     result = account.status(r.balance, r.equity,
                             phase=1 if r.stage == "phase2" else 0,
                             funded=r.stage == "funded")
-    if r.stop_distance:
-        result["lots"] = position_size(result["buffer"], r.stop_distance,
-                                       r.contract_size)
     return result
 
 

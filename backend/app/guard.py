@@ -37,7 +37,7 @@ def check_trade(
         funded=stage == "funded",
     )
     buffer = status["buffer"]
-    budget = min(risk_per_trade, max_daily_loss - loss_today, 0.25 * buffer)
+    budget = max(0.0, min(risk_per_trade, max_daily_loss - loss_today, 0.25 * buffer))
     lots = position_size(budget, stop_distance, contract_size, risk_fraction=1)
 
     reasons = []

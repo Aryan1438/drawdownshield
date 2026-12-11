@@ -1,4 +1,5 @@
 from app.guard import check_trade
+from app.main import RiskRequest, risk
 
 BASE = {
     "initial": 25_000,
@@ -30,6 +31,13 @@ def test_daily_loss_reduces_trade_budget():
     assert result["decision"] == "ALLOW"
     assert result["lots"] == 0.1
     assert result["budget"] == 50
+
+
+def test_daily_loss_above_limit_clamps_budget_to_zero():
+    result = check_trade(**{**BASE, "loss_today": 350})
+    assert result["decision"] == "BLOCK"
+    assert result["lots"] == 0
+    assert result["budget"] == 0
 
 
 def test_blocks_when_account_limit_is_breached():
@@ -65,3 +73,15 @@ def test_blocks_when_position_is_below_minimum_lot():
     assert result["decision"] == "BLOCK"
     assert result["lots"] == 0
     assert "0.01 lot minimum" in " ".join(result["reasons"])
+
+
+def test_risk_response_does_not_include_lot_size():
+    request = RiskRequest(
+        stage="funded",
+        balance=25_000,
+        equity=25_000,
+        reset_balance=25_000,
+        reset_equity=25_000,
+        stop_distance=5,
+    )
+    assert "lots" not in risk(request)
