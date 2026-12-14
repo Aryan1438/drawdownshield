@@ -7,6 +7,8 @@ from pydantic import BaseModel, Field, model_validator
 
 from .consistency import consistency, parse_daily_pnl
 from .guard import check_trade
+from .journal import today_stats
+from .market import INTERVALS, SYMBOLS, snapshot
 from .risk_engine import Account, PLANS
 
 app = FastAPI(title="DrawdownShield API")
@@ -65,6 +67,24 @@ def check_consistency(j: Journal):
     except (ValueError, IndexError):
         raise HTTPException(422, "Not a journal export")
     return {**consistency(daily.values()), "daily": daily}
+
+
+@app.post("/journal/today")
+def journal_today(j: Journal):
+    try:
+        return today_stats(j.csv)
+    except (ValueError, IndexError, KeyError):
+        raise HTTPException(422, "Not a journal export")
+
+
+@app.get("/market/{symbol}")
+def market(symbol: str, interval: str = "5m"):
+    if symbol not in SYMBOLS or interval not in INTERVALS:
+        raise HTTPException(404, "Unknown symbol or interval")
+    try:
+        return snapshot(symbol, interval)
+    except (OSError, ValueError):
+        raise HTTPException(502, "Market data is unavailable")
 
 
 class GuardRequest(RiskRequest):

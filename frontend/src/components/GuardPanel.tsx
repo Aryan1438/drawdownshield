@@ -1,5 +1,6 @@
 import { FormEvent, useRef, useState } from "react";
-import { GuardResult, post, usd } from "../api";
+import { GuardResult, post, TodayStats, usd } from "../api";
+import MarketPanel from "./MarketPanel";
 
 const accountFields = [
   ["initial", "Initial balance", 25_000, "0.01"],
@@ -27,12 +28,45 @@ export default function GuardPanel() {
   const [loading, setLoading] = useState(false);
   const [plan, setPlan] = useState("2step_nano");
   const requestId = useRef(0);
+  const formRef = useRef<HTMLFormElement>(null);
+  const [journalNote, setJournalNote] = useState("");
 
   function clearVerdict() {
     requestId.current += 1;
     setResult(undefined);
     setError("");
     setLoading(false);
+  }
+
+  async function loadJournal(file?: File) {
+    if (!file) return;
+    setJournalNote("Reading journal...");
+    try {
+      const stats = await post<TodayStats>("/journal/today", { csv: await file.text() });
+      for (const name of ["trades_today", "loss_today", "consecutive_losses"] as const) {
+        const input = formRef.current?.elements.namedItem(name) as HTMLInputElement;
+        input.value = String(stats[name]);
+      }
+      clearVerdict();
+      const now = new Date();
+      const today = [now.getFullYear(), now.getMonth() + 1, now.getDate()]
+        .map((n) => String(n).padStart(2, "0")).join("-");
+      setJournalNote(
+        (stats.exported.startsWith(today) ? "" : "This export is not from today. Download a new one. ") +
+        `Filled from closed trades as of ${stats.exported}. Add any trades made since.`,
+      );
+    } catch {
+      setJournalNote("Could not read this journal. Enter today's numbers by hand.");
+    }
+  }
+
+  function useStop(stop: number, contractSize: number) {
+    const set = (name: string, value: number) => {
+      (formRef.current?.elements.namedItem(name) as HTMLInputElement).value = String(value);
+    };
+    set("stop_distance", stop);
+    set("contract_size", contractSize);
+    clearVerdict();
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -58,7 +92,8 @@ export default function GuardPanel() {
     <>
       <h2>Pre-trade guard</h2>
       <section className="guard-panel">
-        <form onSubmit={submit} onChange={clearVerdict}>
+        <form ref={formRef} onSubmit={submit} onChange={clearVerdict}>
+          <MarketPanel onUse={useStop} />
           <fieldset className="guard-fields">
             <legend>Account &amp; trade</legend>
             <label>
@@ -105,6 +140,11 @@ export default function GuardPanel() {
           </fieldset>
           <fieldset className="guard-fields">
             <legend>Daily limits</legend>
+            <label>
+              Journal CSV
+              <input type="file" accept=".csv" onChange={(e) => loadJournal(e.target.files?.[0])} />
+            </label>
+            {journalNote && <p role="status">{journalNote}</p>}
             {disciplineFields.map(([name, label, value, step]) => (
               <label key={name}>
                 {label}
