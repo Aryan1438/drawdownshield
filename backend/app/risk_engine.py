@@ -21,6 +21,8 @@ TWO_STEP = Rules("2 Step Standard", (0.08, 0.04), 0.04, 0.08, False)
 TWO_STEP_NANO = Rules("2 Step Nano", (0.08, 0.05), 0.03, 0.10, False,
                       min_profit_days=0, shield=None)
 
+PLANS = {"1step": ONE_STEP, "2step": TWO_STEP, "2step_nano": TWO_STEP_NANO}
+
 
 class Account:
     def __init__(self, rules: Rules, initial: float):

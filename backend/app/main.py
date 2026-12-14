@@ -3,16 +3,18 @@ from typing import Literal
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from .consistency import consistency, parse_daily_pnl
 from .guard import check_trade
-from .risk_engine import Account, TWO_STEP_NANO
+from .risk_engine import Account, PLANS
 
 app = FastAPI(title="DrawdownShield API")
 
 
 class RiskRequest(BaseModel):
+    plan: Literal["1step", "2step", "2step_nano"] = "2step_nano"
+    high_closed: float | None = Field(None, gt=0)
     initial: float = Field(25_000, gt=0)
     stage: Literal["phase1", "phase2", "funded"]
     balance: float = Field(gt=0)
@@ -21,6 +23,14 @@ class RiskRequest(BaseModel):
     reset_equity: float = Field(gt=0)   # equity at last 5 PM New York
     stop_distance: float | None = Field(None, gt=0)   # in price units
     contract_size: float = Field(100, gt=0)           # check in MT5
+
+    @model_validator(mode="after")
+    def plan_inputs(self):
+        if self.plan == "1step" and self.high_closed is None:
+            raise ValueError("1 Step needs your highest closed balance.")
+        if self.plan == "1step" and self.stage == "phase2":
+            raise ValueError("1 Step has no phase 2.")
+        return self
 
 
 @app.get("/")
@@ -35,7 +45,8 @@ def health():
 
 @app.post("/risk")
 def risk(r: RiskRequest):
-    account = Account(TWO_STEP_NANO, r.initial)
+    account = Account(PLANS[r.plan], r.initial)
+    account.on_balance(max(r.balance, r.high_closed or r.initial))
     account.new_day(r.reset_balance, r.reset_equity)
     result = account.status(r.balance, r.equity,
                             phase=1 if r.stage == "phase2" else 0,

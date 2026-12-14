@@ -25,6 +25,7 @@ export default function GuardPanel() {
   const [result, setResult] = useState<GuardResult>();
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [plan, setPlan] = useState("2step_nano");
   const requestId = useRef(0);
 
   function clearVerdict() {
@@ -61,11 +62,25 @@ export default function GuardPanel() {
           <fieldset className="guard-fields">
             <legend>Account &amp; trade</legend>
             <label>
+              Plan
+              <select name="plan" value={plan} onChange={(e) => setPlan(e.target.value)}>
+                <option value="2step_nano">2 Step Nano</option>
+                <option value="2step">2 Step Standard</option>
+                <option value="1step">1 Step Standard</option>
+              </select>
+            </label>
+            {plan === "1step" && (
+              <label>
+                Highest closed balance
+                <input name="high_closed" type="number" min="0.01" step="0.01" required />
+              </label>
+            )}
+            <label>
               Stage
               <select name="stage" defaultValue="funded">
                 <option value="funded">Funded</option>
                 <option value="phase1">Phase 1</option>
-                <option value="phase2">Phase 2</option>
+                {plan !== "1step" && <option value="phase2">Phase 2</option>}
               </select>
             </label>
             {accountFields.map(([name, label, value, step]) => (

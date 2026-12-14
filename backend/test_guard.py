@@ -1,3 +1,5 @@
+import pytest
+
 from app.guard import check_trade
 from app.main import RiskRequest, risk
 
@@ -85,3 +87,29 @@ def test_risk_response_does_not_include_lot_size():
         stop_distance=5,
     )
     assert "lots" not in risk(request)
+
+
+def test_two_step_standard_has_tighter_max_floor_than_nano():
+    values = {**BASE, "balance": 23_100, "equity": 23_100,
+              "reset_balance": 23_100, "reset_equity": 23_100}
+    assert check_trade(**values)["decision"] == "ALLOW"  # Nano floor 22,500
+    standard = check_trade(**{**values, "plan": "2step", "stop_distance": 1})
+    assert standard["budget"] == 25  # floor 23,000, a quarter of 100
+
+
+def test_one_step_floor_trails_highest_closed_balance():
+    result = check_trade(**{**BASE, "plan": "1step", "high_closed": 26_000,
+                            "balance": 24_600, "equity": 24_600,
+                            "reset_balance": 24_600, "reset_equity": 24_600})
+    assert result["budget"] == 25  # floor 24,500
+
+
+def test_one_step_requires_highest_closed_balance():
+    with pytest.raises(ValueError):
+        check_trade(**{**BASE, "plan": "1step"})
+
+
+def test_standard_funded_blocks_at_shield_limit():
+    result = check_trade(**{**BASE, "plan": "2step", "equity": 24_500})
+    assert result["decision"] == "BLOCK"
+    assert "shield" in " ".join(result["reasons"])
