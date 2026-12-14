@@ -153,8 +153,10 @@ export default function GuardPanel() {
                   type="number"
                   min={
                     name === "trades_today" || name === "loss_today" || name === "consecutive_losses"
-                      ? "0"
-                      : "0.01"
+                                            ? "0"
+                      : name === "max_trades" || name === "max_consec_losses"
+                        ? "1"
+                        : "0.01"
                   }
                   step={step}
                   defaultValue={value}
