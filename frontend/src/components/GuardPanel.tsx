@@ -1,6 +1,15 @@
 import { FormEvent, useRef, useState } from "react";
 import { GuardResult, post, TodayStats, usd } from "../api";
+import { loadSaved, save } from "../storage";
 import MarketPanel from "./MarketPanel";
+
+// Settings that rarely change. Balances and daily numbers are never saved,
+// because a stale balance would give a wrong verdict.
+const SETTINGS = "drawdownshield.settings";
+const REMEMBERED = [
+  "plan", "stage", "initial", "max_trades", "max_daily_loss", "max_consec_losses", "risk_per_trade",
+];
+const PLANS = ["2step_nano", "2step", "1step"];
 
 const accountFields = [
   ["initial", "Initial balance", 25_000, "0.01"],
@@ -26,7 +35,8 @@ export default function GuardPanel() {
   const [result, setResult] = useState<GuardResult>();
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const [plan, setPlan] = useState("2step_nano");
+  const [saved] = useState(() => loadSaved(SETTINGS));
+  const [plan, setPlan] = useState(PLANS.includes(saved.plan) ? saved.plan : "2step_nano");
   const requestId = useRef(0);
   const formRef = useRef<HTMLFormElement>(null);
   const [journalNote, setJournalNote] = useState("");
@@ -36,6 +46,17 @@ export default function GuardPanel() {
     setResult(undefined);
     setError("");
     setLoading(false);
+  }
+
+  function onFormChange(event: FormEvent<HTMLFormElement>) {
+    clearVerdict();
+    const data = new FormData(event.currentTarget);
+    const values: Record<string, string> = {};
+    for (const name of REMEMBERED) {
+      const value = data.get(name);
+      if (typeof value === "string" && value !== "") values[name] = value;
+    }
+    save(SETTINGS, values);
   }
 
   async function loadJournal(file?: File) {
@@ -92,7 +113,7 @@ export default function GuardPanel() {
     <>
       <h2>Pre-trade guard</h2>
       <section className="guard-panel">
-        <form ref={formRef} onSubmit={submit} onChange={clearVerdict}>
+        <form ref={formRef} onSubmit={submit} onChange={onFormChange}>
           <MarketPanel onUse={useStop} />
           <fieldset className="guard-fields">
             <legend>Account &amp; trade</legend>
@@ -112,7 +133,7 @@ export default function GuardPanel() {
             )}
             <label>
               Stage
-              <select name="stage" defaultValue="funded">
+              <select name="stage" defaultValue={saved.stage ?? "funded"}>
                 <option value="funded">Funded</option>
                 <option value="phase1">Phase 1</option>
                 {plan !== "1step" && <option value="phase2">Phase 2</option>}
@@ -132,11 +153,12 @@ export default function GuardPanel() {
                         : "0.01"
                   }
                   step={step}
-                  defaultValue={value}
+                  defaultValue={saved[name] ?? value}
                   required
                 />
               </label>
             ))}
+            <p>Plan, stage, initial balance and limits are remembered in this browser. Enter balances fresh each time.</p>
           </fieldset>
           <fieldset className="guard-fields">
             <legend>Daily limits</legend>
@@ -159,7 +181,7 @@ export default function GuardPanel() {
                         : "0.01"
                   }
                   step={step}
-                  defaultValue={value}
+                  defaultValue={saved[name] ?? value}
                   required
                 />
               </label>

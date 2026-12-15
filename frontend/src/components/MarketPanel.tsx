@@ -1,12 +1,18 @@
 import { useRef, useState } from "react";
 import { get, Market, usd } from "../api";
+import { loadSaved, save } from "../storage";
+
+const KEY = "drawdownshield.market";
+const SYMBOLS = ["XAUUSD", "BTCUSD"];
+const CANDLES = ["1m", "5m", "15m", "1h"];
 
 type Props = { onUse: (stop: number, contractSize: number) => void };
 
 export default function MarketPanel({ onUse }: Props) {
-  const [symbol, setSymbol] = useState("XAUUSD");
-  const [interval, setInterval] = useState("5m");
-  const [multiple, setMultiple] = useState(1.5);
+  const [saved] = useState(() => loadSaved(KEY));
+  const [symbol, setSymbol] = useState(SYMBOLS.includes(saved.symbol) ? saved.symbol : "XAUUSD");
+  const [interval, setInterval] = useState(CANDLES.includes(saved.interval) ? saved.interval : "5m");
+  const [multiple, setMultiple] = useState(Number(saved.multiple) > 0 ? Number(saved.multiple) : 1.5);
   const [market, setMarket] = useState<Market>();
   const [note, setNote] = useState("");
   const latest = useRef(0);
@@ -38,21 +44,21 @@ export default function MarketPanel({ onUse }: Props) {
       <legend>Live market</legend>
       <label>
         Symbol
-        <select value={symbol} onChange={(e) => { setSymbol(e.target.value); reset(); }}>
+        <select value={symbol} onChange={(e) => { setSymbol(e.target.value); save(KEY, { symbol: e.target.value }); reset(); }}>
           <option>XAUUSD</option>
           <option>BTCUSD</option>
         </select>
       </label>
       <label>
         Candle
-        <select value={interval} onChange={(e) => { setInterval(e.target.value); reset(); }}>
+        <select value={interval} onChange={(e) => { setInterval(e.target.value); save(KEY, { interval: e.target.value }); reset(); }}>
           <option>1m</option><option>5m</option><option>15m</option><option>1h</option>
         </select>
       </label>
       <label>
         Stop as multiple of ATR
         <input type="number" min="0.1" step="0.1" value={multiple}
-          onChange={(e) => setMultiple(Number(e.target.value))} />
+          onChange={(e) => { setMultiple(Number(e.target.value)); if (Number(e.target.value) > 0) save(KEY, { multiple: e.target.value }); }} />
       </label>
       <button type="button" onClick={load}>Get live price</button>
       {note && <p role="status">{note}</p>}
