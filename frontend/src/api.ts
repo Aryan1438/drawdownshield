@@ -1,6 +1,7 @@
 export type Risk = {
   daily_floor: number; max_floor: number; binding: "daily" | "max";
   buffer: number; breached: boolean; to_target: number | null;
+  max_room: number; daily_room: number; shield_room: number | null;
 };
 export type Consistency = {
   total: number; best_day: number; score_pct: number | null;

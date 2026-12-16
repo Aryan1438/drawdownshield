@@ -1,15 +1,13 @@
 import { FormEvent, useRef, useState } from "react";
 import { GuardResult, post, TodayStats, usd } from "../api";
-import { loadSaved, save } from "../storage";
+import { loadSaved, PLANS, save, SETTINGS } from "../storage";
 import MarketPanel from "./MarketPanel";
 
 // Settings that rarely change. Balances and daily numbers are never saved,
 // because a stale balance would give a wrong verdict.
-const SETTINGS = "drawdownshield.settings";
 const REMEMBERED = [
   "plan", "stage", "initial", "max_trades", "max_daily_loss", "max_consec_losses", "risk_per_trade",
 ];
-const PLANS = ["2step_nano", "2step", "1step"];
 
 const accountFields = [
   ["initial", "Initial balance", 25_000, "0.01"],

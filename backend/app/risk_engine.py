@@ -53,11 +53,18 @@ class Account:
         floor = max(self.daily_floor, self.max_floor)
         buffer = equity - floor
         target = None if funded else self.initial * (1 + self.rules.targets[phase])
+        shield_room = None
+        if funded and self.rules.shield is not None:
+            open_loss = max(0.0, balance - equity)
+            shield_room = max(0.0, self.rules.shield * self.initial - open_loss)
         return {
             "daily_floor": round(self.daily_floor, 2),
             "max_floor": round(self.max_floor, 2),
             "binding": "daily" if self.daily_floor >= self.max_floor else "max",
             "buffer": round(buffer, 2),
+            "max_room": round(equity - self.max_floor, 2),
+            "daily_room": round(equity - self.daily_floor, 2),
+            "shield_room": None if shield_room is None else round(shield_room, 2),
             "breached": buffer <= 0,    # touching the floor counts (conservative)
             "to_target": None if target is None else round(max(0, target - balance), 2),
             "shield_hit": funded and self.rules.shield is not None

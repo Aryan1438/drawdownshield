@@ -1,8 +1,11 @@
 import { Risk, usd } from "../api";
 
-export default function FloorGauge({ risk, equity }: { risk: Risk; equity: number }) {
-  const low = risk.max_floor - 250;
-  const high = Math.max(25500, equity, risk.daily_floor) + 250;
+type Props = { risk: Risk; equity: number; initial: number };
+
+export default function FloorGauge({ risk, equity, initial }: Props) {
+  const pad = initial * 0.01;
+  const low = risk.max_floor - pad;
+  const high = Math.max(initial * 1.02, equity, risk.daily_floor) + pad;
   const pos = (v: number) => Math.min(100, Math.max(0, ((v - low) / (high - low)) * 100));
   const floor = Math.max(risk.daily_floor, risk.max_floor);
 

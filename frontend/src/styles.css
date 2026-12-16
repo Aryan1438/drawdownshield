@@ -38,3 +38,6 @@ svg{width:100%;height:260px}polyline{fill:none;stroke:var(--safe);stroke-width:2
 .guard-clear{margin-bottom:0}
 .guard-error{margin:0}
 @media(max-width:760px){main{padding:18px}.guard-panel{grid-template-columns:minmax(0,1fr);gap:16px}.guard-result{min-height:180px}nav{padding:12px 16px}nav b{margin-right:8px}}
+.bar{position:relative;height:14px;margin:18px 0;background:#111722;border:1px solid var(--line);border-radius:7px}
+.room{position:absolute;top:0;bottom:0;background:var(--safe);opacity:.7;border-radius:7px}
+.mark{position:absolute;top:-5px;bottom:-5px;width:2px;background:var(--bad)}

@@ -1,3 +1,6 @@
+export const SETTINGS = "drawdownshield.settings";
+export const PLANS = ["2step_nano", "2step", "1step"];
+
 export type Saved = Record<string, string>;
 
 export function loadSaved(key: string): Saved {

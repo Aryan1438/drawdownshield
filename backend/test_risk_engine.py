@@ -41,3 +41,17 @@ def test_nano_25k():
     assert a.daily_floor == 24_250
     assert a.max_floor == 22_500
     assert not a.status(25_000, 24_400, funded=True)["shield_hit"]
+
+def test_status_reports_room_above_each_floor():
+    a = Account(TWO_STEP, 25_000)
+    status = a.status(25_000, 24_400)
+    assert status["max_room"] == 1_400    # floor 23,000
+    assert status["daily_room"] == 400    # floor 24,000
+    assert status["shield_room"] is None  # not funded
+
+
+def test_status_reports_shield_room_for_funded_standard():
+    a = Account(TWO_STEP, 25_000)
+    assert a.status(25_000, 24_800, funded=True)["shield_room"] == 300
+    assert a.status(25_000, 24_000, funded=True)["shield_room"] == 0
+    assert Account(TWO_STEP_NANO, 25_000).status(25_000, 24_800, funded=True)["shield_room"] is None
