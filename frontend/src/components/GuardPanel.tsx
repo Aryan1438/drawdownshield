@@ -1,6 +1,7 @@
 import { FormEvent, useRef, useState } from "react";
 import { GuardResult, post, TodayStats, usd } from "../api";
 import { loadSaved, PLANS, save, SETTINGS } from "../storage";
+import BridgeButton from "./BridgeButton";
 import MarketPanel from "./MarketPanel";
 
 // Settings that rarely change. Balances and daily numbers are never saved,
@@ -156,6 +157,7 @@ export default function GuardPanel() {
                 />
               </label>
             ))}
+            <BridgeButton formRef={formRef} onFilled={clearVerdict} />
             <p>Plan, stage, initial balance and limits are remembered in this browser. Enter balances fresh each time.</p>
           </fieldset>
           <fieldset className="guard-fields">

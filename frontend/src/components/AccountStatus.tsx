@@ -1,13 +1,14 @@
 import { FormEvent, useRef, useState } from "react";
 import { post, Risk, usd } from "../api";
 import { loadSaved, PLANS, save, SETTINGS } from "../storage";
+import BridgeButton from "./BridgeButton";
 import FloorGauge from "./FloorGauge";
 
 const numbers = [
   ["balance", "Balance"],
   ["equity", "Equity"],
-  ["reset_balance", "Balance at last 5 PM New York"],
-  ["reset_equity", "Equity at last 5 PM New York"],
+  ["reset_balance", "Balance at daily reset"],
+  ["reset_equity", "Equity at daily reset"],
 ] as const;
 
 type Result = { risk: Risk; equity: number; initial: number };
@@ -18,10 +19,15 @@ export default function AccountStatus() {
   const [result, setResult] = useState<Result>();
   const [error, setError] = useState("");
   const requestId = useRef(0);
+  const formRef = useRef<HTMLFormElement>(null);
 
-  function onFormChange(event: FormEvent<HTMLFormElement>) {
+  function invalidate() {
     requestId.current += 1;
     setResult(undefined);
+  }
+
+  function onFormChange(event: FormEvent<HTMLFormElement>) {
+    invalidate();
     const data = new FormData(event.currentTarget);
     const values: Record<string, string> = {};
     for (const name of ["plan", "stage", "initial"]) {
@@ -56,7 +62,7 @@ export default function AccountStatus() {
   return (
     <section>
       <h3>Account status</h3>
-      <form onSubmit={submit} onChange={onFormChange}>
+      <form ref={formRef} onSubmit={submit} onChange={onFormChange}>
         <label>Plan
           <select name="plan" value={plan} onChange={(e) => setPlan(e.target.value)}>
             <option value="2step_nano">2 Step Nano</option>
@@ -83,6 +89,7 @@ export default function AccountStatus() {
           <label key={name}>{label}<input name={name} type="number" step="0.01" required /></label>
         ))}
         <button>Check status</button>
+        <BridgeButton formRef={formRef} onFilled={invalidate} />
       </form>
       {error && <p role="alert" className="bad">{error}</p>}
       {result && (

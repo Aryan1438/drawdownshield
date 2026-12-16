@@ -41,3 +41,5 @@ svg{width:100%;height:260px}polyline{fill:none;stroke:var(--safe);stroke-width:2
 .bar{position:relative;height:14px;margin:18px 0;background:#111722;border:1px solid var(--line);border-radius:7px}
 .room{position:absolute;top:0;bottom:0;background:var(--safe);opacity:.7;border-radius:7px}
 .mark{position:absolute;top:-5px;bottom:-5px;width:2px;background:var(--bad)}
+
+form>p,.guard-fields>p{grid-column:1/-1;margin:0;color:var(--mute)}
