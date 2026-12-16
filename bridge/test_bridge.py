@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import mt5_bridge as b
 
-INFO = {"balance": 25_000.0, "equity": 24_900.0, "server": "Demo-Server", "currency": "USD", "mode": "demo"}
+INFO = {"account": "aaa", "balance": 25_000.0, "equity": 24_900.0, "server": "Demo-Server", "currency": "USD", "mode": "demo"}
 
 
 def utc(*args):
@@ -64,8 +64,10 @@ def test_snapshots_survive_a_restart_and_are_trimmed(tmp_path):
 
 def test_read_account_maps_the_mt5_fields():
     mt5 = SimpleNamespace(account_info=lambda: SimpleNamespace(
-        balance=1, equity=2, server="S", currency="USD", trade_mode=2))
-    assert b.read_account(mt5) == {"balance": 1.0, "equity": 2.0, "server": "S", "currency": "USD", "mode": "real"}
+        login=123, balance=1, equity=2, server="S", currency="USD", trade_mode=2))
+    result = b.read_account(mt5)
+    assert result.pop("account") and "123" not in str(result)
+    assert result == {"balance": 1.0, "equity": 2.0, "server": "S", "currency": "USD", "mode": "real"}
     assert b.read_account(SimpleNamespace(account_info=lambda: None)) is None
 
 
@@ -108,3 +110,18 @@ def test_http_returns_503_before_the_first_reading():
         assert get(server, {"Host": f"127.0.0.1:{b.PORT}"})[0] == 503
     finally:
         server.shutdown()
+
+
+def test_reset_values_are_kept_per_account():
+    t = b.Tracker()
+    t.update(utc(2026, 12, 15, 22, 1), {**INFO, "account": "demo", "balance": 100.0, "equity": 100.0})
+    t.update(utc(2026, 12, 15, 22, 2), {**INFO, "account": "funded"})
+    assert t.payload(utc(2026, 12, 15, 23, 0))["reset_balance"] == 25_000     # funded is the latest
+    t.update(utc(2026, 12, 15, 23, 0), {**INFO, "account": "demo", "balance": 100.0, "equity": 100.0})
+    assert t.payload(utc(2026, 12, 15, 23, 1))["reset_balance"] == 100
+
+
+def test_old_snapshot_files_without_an_account_are_ignored(tmp_path):
+    store = tmp_path / "s.json"
+    store.write_text('{"2026-12-15": {"balance": 1, "equity": 1}}')
+    assert b.Tracker(store).snapshots == {}

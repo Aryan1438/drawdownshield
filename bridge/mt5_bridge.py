@@ -4,6 +4,7 @@ equity to the DrawdownShield page at http://127.0.0.1:8765.
 It never sends orders and never asks for a password. Log in to MT5 yourself
 first. Your numbers stay on this PC: the page reads them straight from here."""
 import argparse
+import hashlib
 import json
 import threading
 import time
@@ -49,17 +50,18 @@ class Tracker:
         self.snapshots = {}
         if store:
             try:
-                self.snapshots = json.loads(store.read_text())
-            except (OSError, ValueError):
+                saved = json.loads(store.read_text())
+                self.snapshots = {k: v for k, v in saved.items() if ":" in k}
+            except (OSError, ValueError, AttributeError):
                 pass
 
     def update(self, now, info):
         with self.lock:
             self.latest = {**info, "at": now}
-            key = day_key(now)
+            key = f"{info['account']}:{day_key(now)}"
             if seconds_since_reset(now) < CAPTURE_SECONDS and key not in self.snapshots:
                 self.snapshots[key] = {"balance": info["balance"], "equity": info["equity"]}
-                for old in sorted(self.snapshots)[:-KEEP_DAYS]:
+                for old in sorted(self.snapshots, key=lambda k: k.split(":")[1])[:-KEEP_DAYS]:
                     del self.snapshots[old]
                 self._save()
 
@@ -75,9 +77,10 @@ class Tracker:
             if self.latest is None:
                 return None
             latest = self.latest
-            reset = self.snapshots.get(day_key(now), {})
+            reset = self.snapshots.get(f"{latest['account']}:{day_key(now)}", {})
         age = (now - latest["at"]).total_seconds()
         return {
+            "account": latest["account"],
             "server": latest["server"],
             "currency": latest["currency"],
             "mode": latest["mode"],
@@ -94,7 +97,11 @@ def read_account(mt5):
     info = mt5.account_info()
     if info is None:
         return None
+    # A short fingerprint, so the page can tell accounts apart without
+    # ever seeing the login number.
+    account = hashlib.sha256(f"{info.login}@{info.server}".encode()).hexdigest()[:12]
     return {
+        "account": account,
         "balance": float(info.balance),
         "equity": float(info.equity),
         "server": info.server,

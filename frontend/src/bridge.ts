@@ -1,7 +1,7 @@
 // The MT5 bridge runs on the trader's own PC. The page reads it directly,
 // so account numbers never pass through any server.
 export type BridgeAccount = {
-  server: string; currency: string; mode: string;
+  account: string; server: string; currency: string; mode: string;
   balance: number; equity: number;
   reset_balance: number | null; reset_equity: number | null;
   age_seconds: number; stale: boolean;
@@ -19,8 +19,10 @@ export function fillFields(form: HTMLFormElement, values: Record<string, number 
   const missing: string[] = [];
   for (const [name, value] of Object.entries(values)) {
     const input = form.elements.namedItem(name) as HTMLInputElement | null;
-    if (value === null) missing.push(name);
-    else if (input) input.value = String(value);
+    if (value === null) {
+      missing.push(name);
+      if (input) input.value = "";
+    } else if (input) input.value = String(value);
   }
   return missing;
 }

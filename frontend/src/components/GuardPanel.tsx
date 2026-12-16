@@ -1,5 +1,6 @@
 import { FormEvent, useRef, useState } from "react";
 import { GuardResult, post, TodayStats, usd } from "../api";
+import { loadReset, rememberReset } from "../resetStore";
 import { loadSaved, PLANS, save, SETTINGS } from "../storage";
 import BridgeButton from "./BridgeButton";
 import MarketPanel from "./MarketPanel";
@@ -35,6 +36,11 @@ export default function GuardPanel() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [saved] = useState(() => loadSaved(SETTINGS));
+  const [restored] = useState(() => loadReset());
+  const initialValue = (name: string, value: number) =>
+    name === "reset_balance" ? restored?.balance ?? value
+    : name === "reset_equity" ? restored?.equity ?? value
+    : saved[name] ?? value;
   const [plan, setPlan] = useState(PLANS.includes(saved.plan) ? saved.plan : "2step_nano");
   const requestId = useRef(0);
   const formRef = useRef<HTMLFormElement>(null);
@@ -56,6 +62,7 @@ export default function GuardPanel() {
       if (typeof value === "string" && value !== "") values[name] = value;
     }
     save(SETTINGS, values);
+    rememberReset(data);
   }
 
   async function loadJournal(file?: File) {
@@ -152,12 +159,13 @@ export default function GuardPanel() {
                         : "0.01"
                   }
                   step={step}
-                  defaultValue={saved[name] ?? value}
+                  defaultValue={initialValue(name, value)}
                   required
                 />
               </label>
             ))}
             <BridgeButton formRef={formRef} onFilled={clearVerdict} />
+            {restored && <p>Daily reset values restored from earlier today. They expire at 5 PM New York.</p>}
             <p>Plan, stage, initial balance and limits are remembered in this browser. Enter balances fresh each time.</p>
           </fieldset>
           <fieldset className="guard-fields">
@@ -181,7 +189,7 @@ export default function GuardPanel() {
                         : "0.01"
                   }
                   step={step}
-                  defaultValue={saved[name] ?? value}
+                  defaultValue={initialValue(name, value)}
                   required
                 />
               </label>

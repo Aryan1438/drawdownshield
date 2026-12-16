@@ -1,5 +1,6 @@
 import { FormEvent, useRef, useState } from "react";
 import { post, Risk, usd } from "../api";
+import { loadReset, rememberReset } from "../resetStore";
 import { loadSaved, PLANS, save, SETTINGS } from "../storage";
 import BridgeButton from "./BridgeButton";
 import FloorGauge from "./FloorGauge";
@@ -15,6 +16,7 @@ type Result = { risk: Risk; equity: number; initial: number };
 
 export default function AccountStatus() {
   const [saved] = useState(() => loadSaved(SETTINGS));
+  const [restored] = useState(() => loadReset());
   const [plan, setPlan] = useState(PLANS.includes(saved.plan) ? saved.plan : "2step_nano");
   const [result, setResult] = useState<Result>();
   const [error, setError] = useState("");
@@ -35,6 +37,7 @@ export default function AccountStatus() {
       if (typeof value === "string" && value !== "") values[name] = value;
     }
     save(SETTINGS, values);
+    rememberReset(data);
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -86,10 +89,14 @@ export default function AccountStatus() {
           </label>
         )}
         {numbers.map(([name, label]) => (
-          <label key={name}>{label}<input name={name} type="number" step="0.01" required /></label>
+          <label key={name}>{label}
+            <input name={name} type="number" step="0.01" required
+              defaultValue={name === "reset_balance" ? restored?.balance : name === "reset_equity" ? restored?.equity : undefined} />
+          </label>
         ))}
         <button>Check status</button>
         <BridgeButton formRef={formRef} onFilled={invalidate} />
+        {restored && <p>Daily reset values restored from earlier today. They expire at 5 PM New York.</p>}
       </form>
       {error && <p role="alert" className="bad">{error}</p>}
       {result && (

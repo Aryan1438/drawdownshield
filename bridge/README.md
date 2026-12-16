@@ -10,4 +10,5 @@ places orders or asks for a password.
 4. On the Dashboard or guard page, click **Fill from MT5**.
 
 Reset values (balance and equity at 5 PM New York) are filled only if the
-bridge was running at that moment. Otherwise enter them from MT5 yourself.
+bridge was running at that moment. Otherwise enter them from MT5 yourself once;
+the page remembers them for that account until the next 5 PM New York.
