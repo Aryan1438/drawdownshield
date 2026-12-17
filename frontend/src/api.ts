@@ -8,10 +8,14 @@ export type Consistency = {
   profit_needed: number; passes: boolean;
 };
 export type GuardResult = {
-  decision: "ALLOW" | "BLOCK";
+  decision: "ALLOW" | "WARN" | "BLOCK";
   lots: number;
   budget: number;
+  risk_usd: number;
+  buffer_after: number;
+  binding: string;
   reasons: string[];
+  warnings: string[];
 };
 
 export type TodayStats = {

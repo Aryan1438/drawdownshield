@@ -211,16 +211,36 @@ export default function GuardPanel() {
                 <span>Position size</span>
                 <strong>{result.lots.toFixed(2)} lots</strong>
               </div>
-              <div className="guard-metric">
-                <span>Risk budget</span>
+                            <div className="guard-metric">
+                <span>Risk budget ({result.binding})</span>
                 <strong>{usd(result.budget)}</strong>
               </div>
-              {result.reasons.length > 0 ? (
+              <div className="guard-metric">
+                <span>Real risk at stop</span>
+                <strong>{usd(result.risk_usd)}</strong>
+              </div>
+              <div className="guard-metric">
+                <span>Buffer after stop-out</span>
+                <strong>{usd(result.buffer_after)}</strong>
+              </div>
+              {result.reasons.length > 0 && (
                 <ul className="guard-reasons">
                   {result.reasons.map((reason) => <li key={reason}>{reason}</li>)}
                 </ul>
-              ) : (
+              )}
+              {result.warnings.length > 0 && (
+                <ul className="guard-warnings">
+                  {result.warnings.map((w) => <li key={w}>{w}</li>)}
+                </ul>
+              )}
+              {result.decision === "ALLOW" && (
                 <p className="guard-clear">All configured limits are within bounds.</p>
+              )}
+              {result.decision === "WARN" && (
+                <p className="guard-warnings">Some configured limits are approaching their bounds.</p>
+              )}
+              {result.decision === "BLOCK" && (
+                <p className="guard-error">One or more configured limits have been exceeded.</p>
               )}
             </div>
           )}

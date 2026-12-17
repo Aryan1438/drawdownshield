@@ -20,17 +20,17 @@ BASE = {
 
 def test_allows_trade_with_default_budget():
     result = check_trade(**BASE)
-    assert result == {
-        "decision": "ALLOW",
-        "lots": 0.2,
-        "budget": 100,
-        "reasons": [],
-    }
+    assert result["decision"] == "ALLOW"
+    assert result["lots"] == 0.2
+    assert result["budget"] == 100
+    assert result["risk_usd"] == 100
+    assert result["reasons"] == []
+    assert result["warnings"] == []
 
 
 def test_daily_loss_reduces_trade_budget():
     result = check_trade(**{**BASE, "loss_today": 250})
-    assert result["decision"] == "ALLOW"
+    assert result["decision"] == "WARN"
     assert result["lots"] == 0.1
     assert result["budget"] == 50
 

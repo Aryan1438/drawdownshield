@@ -1,0 +1,629 @@
+﻿from app.consistency import consistency
+
+
+def test_matches_dashboard_case():
+    r = consistency([190.90, -392.64])
+    assert r["profit_needed"] == 583.54
+    assert not r["passes"]
+
+
+def test_passes_at_exactly_half():
+    r = consistency([100, 100])
+    assert r["passes"] and r["score_pct"] == 50.0
+import pytest
+
+from app.guard import check_trade
+from app.main import RiskRequest, risk
+
+BASE = {
+    "initial": 25_000,
+    "stage": "funded",
+    "balance": 25_000,
+    "equity": 25_000,
+    "reset_balance": 25_000,
+    "reset_equity": 25_000,
+    "stop_distance": 5,
+    "contract_size": 100,
+    "trades_today": 0,
+    "loss_today": 0,
+    "consecutive_losses": 0,
+}
+
+
+def test_allows_trade_with_default_budget():
+    result = check_trade(**BASE)
+    assert result == {
+        "decision": "ALLOW",
+        "lots": 0.2,
+        "budget": 100,
+        "reasons": [],
+    }
+
+
+def test_daily_loss_reduces_trade_budget():
+    result = check_trade(**{**BASE, "loss_today": 250})
+    assert result["decision"] == "ALLOW"
+    assert result["lots"] == 0.1
+    assert result["budget"] == 50
+
+
+def test_daily_loss_above_limit_clamps_budget_to_zero():
+    result = check_trade(**{**BASE, "loss_today": 350})
+    assert result["decision"] == "BLOCK"
+    assert result["lots"] == 0
+    assert result["budget"] == 0
+
+
+def test_blocks_when_account_limit_is_breached():
+    result = check_trade(**{**BASE, "equity": 24_250})
+    assert result["decision"] == "BLOCK"
+    assert result["lots"] == 0
+    assert "account loss limit" in " ".join(result["reasons"]).lower()
+
+
+def test_blocks_at_maximum_trades():
+    result = check_trade(**{**BASE, "trades_today": 3})
+    assert result["decision"] == "BLOCK"
+    assert result["lots"] == 0
+    assert "daily trade limit" in " ".join(result["reasons"]).lower()
+
+
+def test_blocks_at_maximum_daily_loss():
+    result = check_trade(**{**BASE, "loss_today": 300})
+    assert result["decision"] == "BLOCK"
+    assert result["lots"] == 0
+    assert "daily loss limit" in " ".join(result["reasons"]).lower()
+
+
+def test_blocks_at_maximum_consecutive_losses():
+    result = check_trade(**{**BASE, "consecutive_losses": 2})
+    assert result["decision"] == "BLOCK"
+    assert result["lots"] == 0
+    assert "consecutive-loss limit" in " ".join(result["reasons"]).lower()
+
+
+def test_blocks_when_position_is_below_minimum_lot():
+    result = check_trade(**{**BASE, "stop_distance": 1_001})
+    assert result["decision"] == "BLOCK"
+    assert result["lots"] == 0
+    assert "0.01 lot minimum" in " ".join(result["reasons"])
+
+
+def test_risk_response_does_not_include_lot_size():
+    request = RiskRequest(
+        stage="funded",
+        balance=25_000,
+        equity=25_000,
+        reset_balance=25_000,
+        reset_equity=25_000,
+        stop_distance=5,
+    )
+    assert "lots" not in risk(request)
+
+
+def test_two_step_standard_has_tighter_max_floor_than_nano():
+    values = {**BASE, "balance": 23_100, "equity": 23_100,
+              "reset_balance": 23_100, "reset_equity": 23_100}
+    assert check_trade(**values)["decision"] == "ALLOW"  # Nano floor 22,500
+    standard = check_trade(**{**values, "plan": "2step", "stop_distance": 1})
+    assert standard["budget"] == 25  # floor 23,000, a quarter of 100
+
+
+def test_one_step_floor_trails_highest_closed_balance():
+    result = check_trade(**{**BASE, "plan": "1step", "high_closed": 26_000,
+                            "balance": 24_600, "equity": 24_600,
+                            "reset_balance": 24_600, "reset_equity": 24_600})
+    assert result["budget"] == 25  # floor 24,500
+
+
+def test_one_step_requires_highest_closed_balance():
+    with pytest.raises(ValueError):
+        check_trade(**{**BASE, "plan": "1step"})
+
+
+def test_standard_funded_blocks_at_shield_limit():
+    result = check_trade(**{**BASE, "plan": "2step", "equity": 24_500})
+    assert result["decision"] == "BLOCK"
+    assert "shield" in " ".join(result["reasons"])
+import pytest
+
+from app.journal import today_stats
+
+HEADER = '"Date","Close Time","Net P&L"\n'
+
+
+def export(*trades, day="2026-01-05"):
+    rows = "".join(f'"{d}","{t}","{p}"\n' for d, t, p in trades)
+    return f'\ufeff"Export Date","{day} 18:00:00"\n\n"All Trades"\n{HEADER}{rows}'
+
+
+def test_counts_only_the_export_day_in_close_order():
+    r = today_stats(export(
+        ("2026-01-04", "04-01-2026, 10:00:00", -500),
+        ("2026-01-05", "05-01-2026, 12:00:00", -30),
+        ("2026-01-05", "05-01-2026, 09:00:00", 100),
+        ("2026-01-05", "05-01-2026, 13:00:00", -90),
+    ))
+    assert r["trades_today"] == 3
+    assert r["loss_today"] == 20
+    assert r["consecutive_losses"] == 2
+
+
+def test_profitable_day_has_no_loss():
+    r = today_stats(export(("2026-01-05", "05-01-2026, 09:00:00", 50)))
+    assert r["loss_today"] == 0 and r["consecutive_losses"] == 0
+
+
+def test_no_trades_on_export_day():
+    r = today_stats(export())
+    assert r["trades_today"] == 0 and r["loss_today"] == 0
+
+
+def test_rejects_other_files():
+    with pytest.raises(ValueError):
+        today_stats("a,b\n1,2\n")
+import pytest
+
+from app.market import summarise
+
+
+def candle(i, high, low, close):
+    return [i * 1000, "0", str(high), str(low), str(close), "0", i * 1000 + 999]
+
+
+def test_atr_ignores_the_unfinished_candle():
+    klines = [candle(i, 102, 100, 101) for i in range(20)]
+    klines.append(candle(20, 150, 100, 140))  # still forming
+    result = summarise(klines, now_ms=20_500)
+    assert result["atr"] == 2
+    assert result["price"] == 140
+    assert result["age_seconds"] == 0
+
+
+def test_reports_how_old_a_stalled_feed_is():
+    klines = [candle(i, 102, 100, 101) for i in range(20)]
+    assert summarise(klines, now_ms=319_999)["age_seconds"] == 300
+
+
+def test_needs_enough_candles():
+    with pytest.raises(ValueError):
+        summarise([candle(0, 2, 1, 1)], now_ms=10_000)
+from app.risk_engine import Account, ONE_STEP, TWO_STEP, TWO_STEP_NANO, position_size
+
+
+def test_two_step_static_floor():
+    a = Account(TWO_STEP, 25_000)
+    a.on_balance(27_000)
+    assert a.max_floor == 23_000
+    assert a.daily_floor == 24_000
+
+
+def test_daily_uses_higher_of_balance_equity():
+    a = Account(TWO_STEP, 100_000)
+    a.new_day(100_000, 102_000)
+    assert a.daily_floor == 98_000
+
+
+def test_one_step_trails_then_locks():
+    a = Account(ONE_STEP, 100_000)
+    assert a.max_floor == 94_000
+    a.on_balance(105_000)
+    assert a.max_floor == 99_000
+    a.on_balance(110_000)
+    assert a.max_floor == 100_000
+    a.on_balance(101_000)
+    assert a.max_floor == 100_000
+
+
+def test_breach_and_shield():
+    a = Account(TWO_STEP, 25_000)
+    assert a.status(25_000, 24_000)["breached"]
+    assert a.status(25_000, 24_500, funded=True)["shield_hit"]
+
+
+def test_position_size():
+    assert position_size(1000, 5, 100) == 0.5
+    assert position_size(-10, 5, 100) == 0
+
+
+def test_nano_25k():
+    a = Account(TWO_STEP_NANO, 25_000)
+    assert a.daily_floor == 24_250
+    assert a.max_floor == 22_500
+    assert not a.status(25_000, 24_400, funded=True)["shield_hit"]
+
+def test_status_reports_room_above_each_floor():
+    a = Account(TWO_STEP, 25_000)
+    status = a.status(25_000, 24_400)
+    assert status["max_room"] == 1_400    # floor 23,000
+    assert status["daily_room"] == 400    # floor 24,000
+    assert status["shield_room"] is None  # not funded
+
+
+def test_status_reports_shield_room_for_funded_standard():
+    a = Account(TWO_STEP, 25_000)
+    assert a.status(25_000, 24_800, funded=True)["shield_room"] == 300
+    assert a.status(25_000, 24_000, funded=True)["shield_room"] == 0
+    assert Account(TWO_STEP_NANO, 25_000).status(25_000, 24_800, funded=True)["shield_room"] is None
+"""50% consistency tracker (2 Step Nano, funded)."""
+import csv
+import sys
+
+
+def parse_daily_pnl(text):
+    """Daily net P&L from the 'Daily Summary' block of the journal export."""
+    rows = list(csv.reader(text.lstrip("\ufeff").splitlines()))
+    start = rows.index(["Daily Summary"]) + 2     # skip title and header
+    daily = {}
+    for row in rows[start:]:
+        if not row:
+            break
+        daily[row[0]] = float(row[4])
+    return daily
+
+
+def read_daily_pnl(path):
+    with open(path, encoding="utf-8-sig") as f:
+        return parse_daily_pnl(f.read())
+
+
+def consistency(pnls, limit=0.5):
+    pnls = list(pnls)
+    total = round(sum(pnls), 2)
+    best = max([p for p in pnls if p > 0], default=0)
+    required = best / limit
+    return {
+        "total": total,
+        "best_day": best,
+        "score_pct": round(best / total * 100, 1) if total > 0 else None,
+        "profit_needed": round(max(0, required - total), 2),
+        "passes": total > 0 and total >= required,
+    }
+
+
+if __name__ == "__main__":
+    print(consistency(read_daily_pnl(sys.argv[1]).values()))
+"""Pure pre-trade guard calculations."""
+from typing import Literal, TypedDict
+
+from .risk_engine import Account, PLANS, position_size
+
+
+class GuardResult(TypedDict):
+    decision: Literal["ALLOW", "BLOCK"]
+    lots: float
+    budget: float
+    reasons: list[str]
+
+
+def check_trade(
+    initial: float,
+    stage: Literal["phase1", "phase2", "funded"],
+    balance: float,
+    equity: float,
+    reset_balance: float,
+    reset_equity: float,
+    stop_distance: float,
+    contract_size: float,
+    trades_today: int,
+    loss_today: float,
+    consecutive_losses: int,
+    max_trades: int = 3,
+    max_daily_loss: float = 300.0,
+    max_consec_losses: int = 2,
+    risk_per_trade: float = 100.0,
+    plan: Literal["1step", "2step", "2step_nano"] = "2step_nano",
+    high_closed: float | None = None,  # highest closed balance, needed for 1step
+) -> GuardResult:
+    rules = PLANS[plan]
+    if rules.trailing and high_closed is None:
+        raise ValueError("1 Step needs your highest closed balance.")
+    if stage == "phase2" and len(rules.targets) < 2:
+        raise ValueError("1 Step has no phase 2.")
+    account = Account(rules, initial)
+    account.on_balance(max(balance, high_closed or initial))
+    account.new_day(reset_balance, reset_equity)
+    status = account.status(
+        balance,
+        equity,
+        phase=1 if stage == "phase2" else 0,
+        funded=stage == "funded",
+    )
+    buffer = status["buffer"]
+    budget = max(0.0, min(risk_per_trade, max_daily_loss - loss_today, 0.25 * buffer))
+    if stage == "funded" and rules.shield is not None:
+        open_loss = max(0.0, balance - equity)
+        budget = max(0.0, min(budget, rules.shield * initial - open_loss))
+    lots = position_size(budget, stop_distance, contract_size, risk_fraction=1)
+
+    reasons = []
+    if status["breached"]:
+        reasons.append("The account loss limit is breached.")
+    if status["shield_hit"]:
+        reasons.append("Open floating loss has reached the 2% shield limit.")
+    if trades_today >= max_trades:
+        reasons.append(f"The daily trade limit of {max_trades} has been reached.")
+    if loss_today >= max_daily_loss:
+        reasons.append(f"The daily loss limit of ${max_daily_loss:,.2f} has been reached.")
+    if consecutive_losses >= max_consec_losses:
+        reasons.append(
+            f"The consecutive-loss limit of {max_consec_losses} has been reached."
+        )
+    if lots < 0.01:
+        reasons.append("The calculated position is below the 0.01 lot minimum.")
+
+    decision = "BLOCK" if reasons else "ALLOW"
+    return {
+        "decision": decision,
+        "lots": 0.0 if reasons else lots,
+        "budget": budget,
+        "reasons": reasons,
+    }
+"""Today's discipline numbers from the Blue Guardian journal export.
+"Today" is the export date, grouped by the journal's own Date column.
+Only closed trades appear in the export."""
+import csv
+from datetime import datetime
+
+
+def today_stats(text):
+    rows = list(csv.reader(text.lstrip("\ufeff").splitlines()))
+    exported = next((r[1] for r in rows if r and r[0] == "Export Date"), None)
+    if exported is None:
+        raise ValueError("Export Date is missing")
+    start = rows.index(["All Trades"]) + 1
+    header = rows[start]
+    trades = []
+    for row in rows[start + 1:]:
+        if not row:
+            break
+        trades.append(dict(zip(header, row, strict=True)))
+
+    day = exported[:10]
+    today = sorted(
+        (t for t in trades if t["Date"] == day),
+        key=lambda t: datetime.strptime(t["Close Time"], "%d-%m-%Y, %H:%M:%S"),
+    )
+    pnls = [float(t["Net P&L"]) for t in today]
+
+    streak = 0
+    for pnl in reversed(pnls):
+        if pnl >= 0:
+            break
+        streak += 1
+
+    return {
+        "exported": exported,
+        "trades_today": len(pnls),
+        "loss_today": round(max(0.0, -sum(pnls)), 2),
+        "consecutive_losses": streak,
+    }
+from pathlib import Path
+from typing import Literal
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field, model_validator
+
+from .consistency import consistency, parse_daily_pnl
+from .guard import check_trade
+from .journal import today_stats
+from .market import INTERVALS, SYMBOLS, snapshot
+from .risk_engine import Account, PLANS
+
+app = FastAPI(title="DrawdownShield API")
+
+
+class RiskRequest(BaseModel):
+    plan: Literal["1step", "2step", "2step_nano"] = "2step_nano"
+    high_closed: float | None = Field(None, gt=0)
+    initial: float = Field(25_000, gt=0)
+    stage: Literal["phase1", "phase2", "funded"]
+    balance: float = Field(gt=0)
+    equity: float
+    reset_balance: float = Field(gt=0)  # balance at last 5 PM New York
+    reset_equity: float = Field(gt=0)   # equity at last 5 PM New York
+    stop_distance: float | None = Field(None, gt=0)   # in price units
+    contract_size: float = Field(100, gt=0)           # check in MT5
+
+    @model_validator(mode="after")
+    def plan_inputs(self):
+        if self.plan == "1step" and self.high_closed is None:
+            raise ValueError("1 Step needs your highest closed balance.")
+        if self.plan == "1step" and self.stage == "phase2":
+            raise ValueError("1 Step has no phase 2.")
+        return self
+
+
+@app.get("/")
+def dashboard():
+    return FileResponse(Path(__file__).with_name("dashboard.html"))
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+
+@app.post("/risk")
+def risk(r: RiskRequest):
+    account = Account(PLANS[r.plan], r.initial)
+    account.on_balance(max(r.balance, r.high_closed or r.initial))
+    account.new_day(r.reset_balance, r.reset_equity)
+    result = account.status(r.balance, r.equity,
+                            phase=1 if r.stage == "phase2" else 0,
+                            funded=r.stage == "funded")
+    return result
+
+
+class Journal(BaseModel):
+    csv: str = Field(max_length=1_000_000)
+
+
+@app.post("/consistency")
+def check_consistency(j: Journal):
+    try:
+        daily = parse_daily_pnl(j.csv)
+    except (ValueError, IndexError):
+        raise HTTPException(422, "Not a journal export")
+    return {**consistency(daily.values()), "daily": daily}
+
+
+@app.post("/journal/today")
+def journal_today(j: Journal):
+    try:
+        return today_stats(j.csv)
+    except (ValueError, IndexError, KeyError):
+        raise HTTPException(422, "Not a journal export")
+
+
+@app.get("/market/{symbol}")
+def market(symbol: str, interval: str = "5m"):
+    if symbol not in SYMBOLS or interval not in INTERVALS:
+        raise HTTPException(404, "Unknown symbol or interval")
+    try:
+        return snapshot(symbol, interval)
+    except (OSError, ValueError):
+        raise HTTPException(502, "Market data is unavailable")
+
+
+class GuardRequest(RiskRequest):
+    stop_distance: float = Field(gt=0)
+    trades_today: int = Field(ge=0)
+    loss_today: float = Field(ge=0)
+    consecutive_losses: int = Field(ge=0)
+    max_trades: int = Field(default=3, gt=0)
+    max_daily_loss: float = Field(default=300, gt=0)
+    max_consec_losses: int = Field(default=2, gt=0)
+    risk_per_trade: float = Field(default=100, gt=0)
+
+
+@app.post("/guard")
+def guard(r: GuardRequest):
+    return check_trade(**r.model_dump())
+"""Live price and ATR from Binance public candles (no API key).
+XAUUSD uses the XAUUSDT perpetual, which is close to, but not the same
+as, your broker's spot gold quote."""
+import json
+import time
+from urllib.request import urlopen
+
+import pandas as pd
+
+from .data.indicators import atr
+
+SYMBOLS = {
+    "XAUUSD": ("https://fapi.binance.com/fapi/v1/klines", "XAUUSDT", 100),
+    "BTCUSD": ("https://api.binance.com/api/v3/klines", "BTCUSDT", 1),
+}
+INTERVALS = ("1m", "5m", "15m", "1h")
+ATR_BARS = 14
+
+
+def fetch_klines(url, symbol, interval):
+    with urlopen(f"{url}?symbol={symbol}&interval={interval}&limit=50", timeout=10) as r:
+        return json.load(r)
+
+
+def summarise(klines, now_ms):
+    """ATR uses closed candles only; price is the newest trade seen."""
+    closed = [k for k in klines if k[6] < now_ms]
+    if len(closed) < ATR_BARS + 1:
+        raise ValueError("Not enough closed candles")
+    candles = pd.DataFrame(
+        [(float(k[2]), float(k[3]), float(k[4])) for k in closed],
+        columns=["high", "low", "close"],
+    )
+    return {
+        "price": float(klines[-1][4]),
+        "atr": round(float(atr(candles, ATR_BARS).iloc[-1]), 2),
+        "age_seconds": max(0, (now_ms - klines[-1][6]) // 1000),
+    }
+
+
+def snapshot(symbol, interval):
+    url, source, contract_size = SYMBOLS[symbol]
+    data = summarise(fetch_klines(url, source, interval), int(time.time() * 1000))
+    return {**data, "source": source, "contract_size": contract_size}
+"""Blue Guardian CFD risk engine (1 Step / 2 Step Standard, 2 Step Nano).
+Rules taken from Blue Guardian's help centre, checked 10 Dec 2026."""
+from dataclasses import dataclass
+import math
+
+
+@dataclass(frozen=True)
+class Rules:
+    name: str
+    targets: tuple          # profit target per phase
+    daily_loss: float       # fraction of initial balance
+    max_dd: float           # fraction of initial balance
+    trailing: bool
+    min_profit_days: int = 3
+    profit_day: float = 0.005
+    shield: float | None = 0.02  # funded only: floating loss that closes trades
+
+
+ONE_STEP = Rules("1 Step Standard", (0.09,), 0.04, 0.06, True)
+TWO_STEP = Rules("2 Step Standard", (0.08, 0.04), 0.04, 0.08, False)
+TWO_STEP_NANO = Rules("2 Step Nano", (0.08, 0.05), 0.03, 0.10, False,
+                      min_profit_days=0, shield=None)
+
+PLANS = {"1step": ONE_STEP, "2step": TWO_STEP, "2step_nano": TWO_STEP_NANO}
+
+
+class Account:
+    def __init__(self, rules: Rules, initial: float):
+        self.rules, self.initial = rules, initial
+        self.high_closed = initial      # highest closed balance
+        self.day_ref = initial          # max(balance, equity) at reset
+
+    def on_balance(self, balance: float):
+        """Call after every closed trade."""
+        self.high_closed = max(self.high_closed, balance)
+
+    def new_day(self, balance: float, equity: float):
+        """Call at 5:00 PM New York time."""
+        self.day_ref = max(balance, equity)
+
+    @property
+    def daily_floor(self):
+        return self.day_ref - self.rules.daily_loss * self.initial
+
+    @property
+    def max_floor(self):
+        gap = self.rules.max_dd * self.initial
+        if not self.rules.trailing:
+            return self.initial - gap
+        return min(self.initial, self.high_closed - gap)
+
+    def status(self, balance: float, equity: float, phase=0, funded=False):
+        floor = max(self.daily_floor, self.max_floor)
+        buffer = equity - floor
+        target = None if funded else self.initial * (1 + self.rules.targets[phase])
+        shield_room = None
+        if funded and self.rules.shield is not None:
+            open_loss = max(0.0, balance - equity)
+            shield_room = max(0.0, self.rules.shield * self.initial - open_loss)
+        return {
+            "daily_floor": round(self.daily_floor, 2),
+            "max_floor": round(self.max_floor, 2),
+            "binding": "daily" if self.daily_floor >= self.max_floor else "max",
+            "buffer": round(buffer, 2),
+            "max_room": round(equity - self.max_floor, 2),
+            "daily_room": round(equity - self.daily_floor, 2),
+            "shield_room": None if shield_room is None else round(shield_room, 2),
+            "breached": buffer <= 0,    # touching the floor counts (conservative)
+            "to_target": None if target is None else round(max(0, target - balance), 2),
+            "shield_hit": funded and self.rules.shield is not None
+                          and balance - equity >= self.rules.shield * self.initial,
+        }
+
+
+def position_size(buffer, stop_distance, contract_size, risk_fraction=0.25,
+                  lot_step=0.01):
+    """Lots such that a stop-out loses at most risk_fraction of the buffer.
+    Ignores spread, commission, slippage and other open positions."""
+    if stop_distance <= 0 or contract_size <= 0:
+        raise ValueError("stop_distance and contract_size must be positive")
+    raw = max(0, buffer) * risk_fraction / (stop_distance * contract_size)
+    return round(math.floor(raw / lot_step + 1e-9) * lot_step, 8)

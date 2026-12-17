@@ -1,0 +1,168 @@
+diff --git a/frontend/src/components/GuardPanel.tsx b/frontend/src/components/GuardPanel.tsx
+index e3b17ac..f7d2b0e 100644
+--- a/frontend/src/components/GuardPanel.tsx
++++ b/frontend/src/components/GuardPanel.tsx
+@@ -1,7 +1,16 @@
+ import { FormEvent, useRef, useState } from "react";
+ import { GuardResult, post, TodayStats, usd } from "../api";
++import { loadSaved, save } from "../storage";
+ import MarketPanel from "./MarketPanel";
+ 
++// Settings that rarely change. Balances and daily numbers are never saved,
++// because a stale balance would give a wrong verdict.
++const SETTINGS = "drawdownshield.settings";
++const REMEMBERED = [
++  "plan", "stage", "initial", "max_trades", "max_daily_loss", "max_consec_losses", "risk_per_trade",
++];
++const PLANS = ["2step_nano", "2step", "1step"];
++
+ const accountFields = [
+   ["initial", "Initial balance", 25_000, "0.01"],
+   ["balance", "Balance", 25_000, "0.01"],
+@@ -26,7 +35,8 @@ export default function GuardPanel() {
+   const [result, setResult] = useState<GuardResult>();
+   const [error, setError] = useState("");
+   const [loading, setLoading] = useState(false);
+-  const [plan, setPlan] = useState("2step_nano");
++  const [saved] = useState(() => loadSaved(SETTINGS));
++  const [plan, setPlan] = useState(PLANS.includes(saved.plan) ? saved.plan : "2step_nano");
+   const requestId = useRef(0);
+   const formRef = useRef<HTMLFormElement>(null);
+   const [journalNote, setJournalNote] = useState("");
+@@ -38,6 +48,17 @@ export default function GuardPanel() {
+     setLoading(false);
+   }
+ 
++  function onFormChange(event: FormEvent<HTMLFormElement>) {
++    clearVerdict();
++    const data = new FormData(event.currentTarget);
++    const values: Record<string, string> = {};
++    for (const name of REMEMBERED) {
++      const value = data.get(name);
++      if (typeof value === "string" && value !== "") values[name] = value;
++    }
++    save(SETTINGS, values);
++  }
++
+   async function loadJournal(file?: File) {
+     if (!file) return;
+     setJournalNote("Reading journal...");
+@@ -92,7 +113,7 @@ export default function GuardPanel() {
+     <>
+       <h2>Pre-trade guard</h2>
+       <section className="guard-panel">
+-        <form ref={formRef} onSubmit={submit} onChange={clearVerdict}>
++        <form ref={formRef} onSubmit={submit} onChange={onFormChange}>
+           <MarketPanel onUse={useStop} />
+           <fieldset className="guard-fields">
+             <legend>Account &amp; trade</legend>
+@@ -112,7 +133,7 @@ export default function GuardPanel() {
+             )}
+             <label>
+               Stage
+-              <select name="stage" defaultValue="funded">
++              <select name="stage" defaultValue={saved.stage ?? "funded"}>
+                 <option value="funded">Funded</option>
+                 <option value="phase1">Phase 1</option>
+                 {plan !== "1step" && <option value="phase2">Phase 2</option>}
+@@ -132,11 +153,12 @@ export default function GuardPanel() {
+                         : "0.01"
+                   }
+                   step={step}
+-                  defaultValue={value}
++                  defaultValue={saved[name] ?? value}
+                   required
+                 />
+               </label>
+             ))}
++            <p>Plan, stage, initial balance and limits are remembered in this browser. Enter balances fresh each time.</p>
+           </fieldset>
+           <fieldset className="guard-fields">
+             <legend>Daily limits</legend>
+@@ -159,7 +181,7 @@ export default function GuardPanel() {
+                         : "0.01"
+                   }
+                   step={step}
+-                  defaultValue={value}
++                  defaultValue={saved[name] ?? value}
+                   required
+                 />
+               </label>
+diff --git a/frontend/src/components/MarketPanel.tsx b/frontend/src/components/MarketPanel.tsx
+index 693a2ed..3e05f99 100644
+--- a/frontend/src/components/MarketPanel.tsx
++++ b/frontend/src/components/MarketPanel.tsx
+@@ -1,12 +1,18 @@
+ import { useRef, useState } from "react";
+ import { get, Market, usd } from "../api";
++import { loadSaved, save } from "../storage";
++
++const KEY = "drawdownshield.market";
++const SYMBOLS = ["XAUUSD", "BTCUSD"];
++const CANDLES = ["1m", "5m", "15m", "1h"];
+ 
+ type Props = { onUse: (stop: number, contractSize: number) => void };
+ 
+ export default function MarketPanel({ onUse }: Props) {
+-  const [symbol, setSymbol] = useState("XAUUSD");
+-  const [interval, setInterval] = useState("5m");
+-  const [multiple, setMultiple] = useState(1.5);
++  const [saved] = useState(() => loadSaved(KEY));
++  const [symbol, setSymbol] = useState(SYMBOLS.includes(saved.symbol) ? saved.symbol : "XAUUSD");
++  const [interval, setInterval] = useState(CANDLES.includes(saved.interval) ? saved.interval : "5m");
++  const [multiple, setMultiple] = useState(Number(saved.multiple) > 0 ? Number(saved.multiple) : 1.5);
+   const [market, setMarket] = useState<Market>();
+   const [note, setNote] = useState("");
+   const latest = useRef(0);
+@@ -38,21 +44,21 @@ export default function MarketPanel({ onUse }: Props) {
+       <legend>Live market</legend>
+       <label>
+         Symbol
+-        <select value={symbol} onChange={(e) => { setSymbol(e.target.value); reset(); }}>
++        <select value={symbol} onChange={(e) => { setSymbol(e.target.value); save(KEY, { symbol: e.target.value }); reset(); }}>
+           <option>XAUUSD</option>
+           <option>BTCUSD</option>
+         </select>
+       </label>
+       <label>
+         Candle
+-        <select value={interval} onChange={(e) => { setInterval(e.target.value); reset(); }}>
++        <select value={interval} onChange={(e) => { setInterval(e.target.value); save(KEY, { interval: e.target.value }); reset(); }}>
+           <option>1m</option><option>5m</option><option>15m</option><option>1h</option>
+         </select>
+       </label>
+       <label>
+         Stop as multiple of ATR
+         <input type="number" min="0.1" step="0.1" value={multiple}
+-          onChange={(e) => setMultiple(Number(e.target.value))} />
++          onChange={(e) => { setMultiple(Number(e.target.value)); if (Number(e.target.value) > 0) save(KEY, { multiple: e.target.value }); }} />
+       </label>
+       <button type="button" onClick={load}>Get live price</button>
+       {note && <p role="status">{note}</p>}
+diff --git a/frontend/src/storage.ts b/frontend/src/storage.ts
+new file mode 100644
+index 0000000..66dd457
+--- /dev/null
++++ b/frontend/src/storage.ts
+@@ -0,0 +1,21 @@
++export type Saved = Record<string, string>;
++
++export function loadSaved(key: string): Saved {
++  try {
++    const value = JSON.parse(localStorage.getItem(key) ?? "{}");
++    if (typeof value !== "object" || value === null) return {};
++    return Object.fromEntries(
++      Object.entries(value).filter(([, v]) => typeof v === "string"),
++    ) as Saved;
++  } catch {
++    return {};
++  }
++}
++
++export function save(key: string, values: Saved) {
++  try {
++    localStorage.setItem(key, JSON.stringify({ ...loadSaved(key), ...values }));
++  } catch {
++    // Storage can be blocked. The form still works without it.
++  }
++}

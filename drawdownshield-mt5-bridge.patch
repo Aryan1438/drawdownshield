@@ -1,0 +1,493 @@
+diff --git a/.gitignore b/.gitignore
+index 2df3398..7014803 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -4,3 +4,6 @@ __pycache__/
+ .env
+ 
+ !backend/app/data/
++
++# Private balances captured by the MT5 bridge
++bridge/reset_snapshots.json
+diff --git a/bridge/README.md b/bridge/README.md
+new file mode 100644
+index 0000000..38278e0
+--- /dev/null
++++ b/bridge/README.md
+@@ -0,0 +1,13 @@
++# MT5 bridge (read-only)
++
++Shows your live balance and equity to the DrawdownShield page. It runs on
++your own Windows PC, reads the MT5 terminal you already have open, and never
++places orders or asks for a password.
++
++1. Open MT5 and log in yourself. Try a demo account first.
++2. `pip install -r bridge/requirements.txt`
++3. `python bridge/mt5_bridge.py` (add `--path "C:\...\terminal64.exe"` if you have several MT5 installs)
++4. On the Dashboard or guard page, click **Fill from MT5**.
++
++Reset values (balance and equity at 5 PM New York) are filled only if the
++bridge was running at that moment. Otherwise enter them from MT5 yourself.
+diff --git a/bridge/mt5_bridge.py b/bridge/mt5_bridge.py
+new file mode 100644
+index 0000000..a52801f
+--- /dev/null
++++ b/bridge/mt5_bridge.py
+@@ -0,0 +1,180 @@
++"""Read-only MT5 bridge. Runs on your own PC and shows your balance and
++equity to the DrawdownShield page at http://127.0.0.1:8765.
++
++It never sends orders and never asks for a password. Log in to MT5 yourself
++first. Your numbers stay on this PC: the page reads them straight from here."""
++import argparse
++import json
++import threading
++import time
++from datetime import datetime, timedelta, timezone
++from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
++from pathlib import Path
++from zoneinfo import ZoneInfo
++
++NY = ZoneInfo("America/New_York")
++PORT = 8765
++# Pages allowed to read your numbers. Add your own domain here later.
++ORIGINS = {"http://localhost:5173", "http://127.0.0.1:5173"}
++HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
++POLL_SECONDS = 5
++STALE_SECONDS = 30
++CAPTURE_SECONDS = 600     # a reset value counts only if seen within 10 min of 5 PM New York
++KEEP_DAYS = 10
++MODES = {0: "demo", 1: "contest", 2: "real"}
++STORE = Path(__file__).with_name("reset_snapshots.json")
++
++
++def shifted(now):
++    """New York wall-clock time moved back 17 hours, so the day starts at 5 PM."""
++    return now.astimezone(NY) - timedelta(hours=17)
++
++
++def day_key(now):
++    return shifted(now).date().isoformat()
++
++
++def seconds_since_reset(now):
++    t = shifted(now)
++    return t.hour * 3600 + t.minute * 60 + t.second
++
++
++class Tracker:
++    """Keeps the latest account numbers and the values seen at 5 PM New York."""
++
++    def __init__(self, store=None):
++        self.store = store
++        self.lock = threading.Lock()
++        self.latest = None
++        self.snapshots = {}
++        if store:
++            try:
++                self.snapshots = json.loads(store.read_text())
++            except (OSError, ValueError):
++                pass
++
++    def update(self, now, info):
++        with self.lock:
++            self.latest = {**info, "at": now}
++            key = day_key(now)
++            if seconds_since_reset(now) < CAPTURE_SECONDS and key not in self.snapshots:
++                self.snapshots[key] = {"balance": info["balance"], "equity": info["equity"]}
++                for old in sorted(self.snapshots)[:-KEEP_DAYS]:
++                    del self.snapshots[old]
++                self._save()
++
++    def _save(self):
++        if self.store:
++            try:
++                self.store.write_text(json.dumps(self.snapshots))
++            except OSError:
++                pass
++
++    def payload(self, now):
++        with self.lock:
++            if self.latest is None:
++                return None
++            latest = self.latest
++            reset = self.snapshots.get(day_key(now), {})
++        age = (now - latest["at"]).total_seconds()
++        return {
++            "server": latest["server"],
++            "currency": latest["currency"],
++            "mode": latest["mode"],
++            "balance": latest["balance"],
++            "equity": latest["equity"],
++            "reset_balance": reset.get("balance"),
++            "reset_equity": reset.get("equity"),
++            "age_seconds": int(age),
++            "stale": age > STALE_SECONDS,
++        }
++
++
++def read_account(mt5):
++    info = mt5.account_info()
++    if info is None:
++        return None
++    return {
++        "balance": float(info.balance),
++        "equity": float(info.equity),
++        "server": info.server,
++        "currency": info.currency,
++        "mode": MODES.get(info.trade_mode, "unknown"),
++    }
++
++
++def make_handler(tracker, clock=lambda: datetime.now(timezone.utc)):
++    class Handler(BaseHTTPRequestHandler):
++        def _send(self, status, body=b"", content_type="application/json"):
++            origin = self.headers.get("Origin")
++            self.send_response(status)
++            if origin in ORIGINS:
++                self.send_header("Access-Control-Allow-Origin", origin)
++                self.send_header("Access-Control-Allow-Private-Network", "true")
++                self.send_header("Access-Control-Allow-Methods", "GET")
++                self.send_header("Vary", "Origin")
++            self.send_header("Content-Type", content_type)
++            self.send_header("Cache-Control", "no-store")
++            self.send_header("Content-Length", str(len(body)))
++            self.end_headers()
++            self.wfile.write(body)
++
++        def _allowed(self):
++            return self.headers.get("Host") in HOSTS
++
++        def do_OPTIONS(self):
++            self._send(204 if self._allowed() else 403)
++
++        def do_GET(self):
++            if not self._allowed():
++                return self._send(403)
++            if self.path != "/account":
++                return self._send(404)
++            data = tracker.payload(clock())
++            if data is None:
++                return self._send(503, b'{"error": "No data from MT5 yet"}')
++            self._send(200, json.dumps(data).encode())
++
++        def log_message(self, *args):
++            pass
++
++    return Handler
++
++
++def poll(mt5, tracker):
++    while True:
++        try:
++            info = read_account(mt5)
++            if info:
++                tracker.update(datetime.now(timezone.utc), info)
++        except Exception as error:  # keep running if MT5 hiccups
++            print("MT5 read failed:", error)
++        time.sleep(POLL_SECONDS)
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--path", help="full path to terminal64.exe, if you have several MT5 installs")
++    args = parser.parse_args()
++    try:
++        import MetaTrader5 as mt5
++    except ImportError:
++        raise SystemExit("Run: pip install -r bridge/requirements.txt (Windows only)")
++    if not (mt5.initialize(args.path) if args.path else mt5.initialize()):
++        raise SystemExit(f"Could not connect to MT5. Open it and log in first. {mt5.last_error()}")
++    tracker = Tracker(STORE)
++    first = read_account(mt5)
++    if first is None:
++        raise SystemExit("MT5 is open but not logged in to an account.")
++    print(f"Connected to {first['server']} ({first['mode']} account). Press Ctrl+C to stop.")
++    threading.Thread(target=poll, args=(mt5, tracker), daemon=True).start()
++    try:
++        ThreadingHTTPServer(("127.0.0.1", PORT), make_handler(tracker)).serve_forever()
++    except KeyboardInterrupt:
++        pass
++    finally:
++        mt5.shutdown()
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/bridge/requirements.txt b/bridge/requirements.txt
+new file mode 100644
+index 0000000..83abcf4
+--- /dev/null
++++ b/bridge/requirements.txt
+@@ -0,0 +1,3 @@
++MetaTrader5
++tzdata
++pytest
+diff --git a/bridge/test_bridge.py b/bridge/test_bridge.py
+new file mode 100644
+index 0000000..ae75129
+--- /dev/null
++++ b/bridge/test_bridge.py
+@@ -0,0 +1,110 @@
++import json
++import threading
++import urllib.error
++import urllib.request
++from datetime import datetime, timedelta, timezone
++from http.server import ThreadingHTTPServer
++from types import SimpleNamespace
++
++import mt5_bridge as b
++
++INFO = {"balance": 25_000.0, "equity": 24_900.0, "server": "Demo-Server", "currency": "USD", "mode": "demo"}
++
++
++def utc(*args):
++    return datetime(*args, tzinfo=timezone.utc)
++
++
++def test_day_starts_at_5pm_new_york_in_winter_and_summer():
++    # December: New York is UTC-5, so 17:00 is 22:00 UTC.
++    assert b.day_key(utc(2026, 12, 15, 21, 59)) == "2026-12-14"
++    assert b.day_key(utc(2026, 12, 15, 22, 0)) == "2026-12-15"
++    # July: New York is UTC-4, so 17:00 is 21:00 UTC.
++    assert b.day_key(utc(2026, 7, 15, 20, 59)) == "2026-07-14"
++    assert b.day_key(utc(2026, 7, 15, 21, 0)) == "2026-07-15"
++
++
++def test_reset_values_are_kept_only_if_seen_at_the_reset():
++    t = b.Tracker()
++    t.update(utc(2026, 12, 15, 22, 2), INFO)                       # 2 min after reset
++    t.update(utc(2026, 12, 15, 23, 0), {**INFO, "equity": 24_000})
++    p = t.payload(utc(2026, 12, 15, 23, 0))
++    assert (p["reset_balance"], p["reset_equity"]) == (25_000, 24_900)
++    assert p["equity"] == 24_000
++
++
++def test_bridge_started_late_has_no_reset_values():
++    t = b.Tracker()
++    t.update(utc(2026, 12, 15, 23, 30), INFO)
++    p = t.payload(utc(2026, 12, 15, 23, 30))
++    assert p["reset_balance"] is None and p["reset_equity"] is None
++
++
++def test_yesterdays_reset_is_not_used_today():
++    t = b.Tracker()
++    t.update(utc(2026, 12, 15, 22, 1), INFO)
++    assert t.payload(utc(2026, 12, 16, 22, 5))["reset_balance"] is None
++
++
++def test_old_data_is_marked_stale():
++    t = b.Tracker()
++    t.update(utc(2026, 12, 15, 10, 0), INFO)
++    assert not t.payload(utc(2026, 12, 15, 10, 0, 20))["stale"]
++    assert t.payload(utc(2026, 12, 15, 10, 1))["stale"]
++
++
++def test_snapshots_survive_a_restart_and_are_trimmed(tmp_path):
++    store = tmp_path / "s.json"
++    t = b.Tracker(store)
++    for day in range(1, 15):
++        t.update(utc(2026, 12, day, 22, 1), INFO)
++    assert len(json.loads(store.read_text())) == b.KEEP_DAYS
++    assert b.Tracker(store).snapshots == t.snapshots
++
++
++def test_read_account_maps_the_mt5_fields():
++    mt5 = SimpleNamespace(account_info=lambda: SimpleNamespace(
++        balance=1, equity=2, server="S", currency="USD", trade_mode=2))
++    assert b.read_account(mt5) == {"balance": 1.0, "equity": 2.0, "server": "S", "currency": "USD", "mode": "real"}
++    assert b.read_account(SimpleNamespace(account_info=lambda: None)) is None
++
++
++def serve(tracker, now):
++    server = ThreadingHTTPServer(("127.0.0.1", 0), b.make_handler(tracker, clock=lambda: now))
++    threading.Thread(target=server.serve_forever, daemon=True).start()
++    return server
++
++
++def get(server, headers):
++    port = server.server_address[1]
++    req = urllib.request.Request(f"http://127.0.0.1:{port}/account", headers=headers)
++    try:
++        with urllib.request.urlopen(req) as r:
++            return r.status, dict(r.headers), json.load(r)
++    except urllib.error.HTTPError as e:
++        return e.code, dict(e.headers), None
++
++
++def test_http_serves_numbers_only_to_the_allowed_page_and_host():
++    now = utc(2026, 12, 15, 23, 0)
++    t = b.Tracker()
++    t.update(now, INFO)
++    server = serve(t, now)
++    try:
++        host = {"Host": f"127.0.0.1:{b.PORT}"}
++        status, headers, body = get(server, {**host, "Origin": "http://localhost:5173"})
++        assert status == 200 and body["balance"] == 25_000
++        assert headers["Access-Control-Allow-Origin"] == "http://localhost:5173"
++        _, headers, _ = get(server, {**host, "Origin": "https://evil.example"})
++        assert "Access-Control-Allow-Origin" not in headers
++        assert get(server, {"Host": "evil.example"})[0] == 403   # DNS rebinding
++    finally:
++        server.shutdown()
++
++
++def test_http_returns_503_before_the_first_reading():
++    server = serve(b.Tracker(), utc(2026, 12, 15, 23, 0))
++    try:
++        assert get(server, {"Host": f"127.0.0.1:{b.PORT}"})[0] == 503
++    finally:
++        server.shutdown()
+diff --git a/frontend/src/bridge.ts b/frontend/src/bridge.ts
+new file mode 100644
+index 0000000..3cf57af
+--- /dev/null
++++ b/frontend/src/bridge.ts
+@@ -0,0 +1,26 @@
++// The MT5 bridge runs on the trader's own PC. The page reads it directly,
++// so account numbers never pass through any server.
++export type BridgeAccount = {
++  server: string; currency: string; mode: string;
++  balance: number; equity: number;
++  reset_balance: number | null; reset_equity: number | null;
++  age_seconds: number; stale: boolean;
++};
++
++const URL = "http://127.0.0.1:8765/account";
++
++export async function fetchBridge(): Promise<BridgeAccount> {
++  const res = await fetch(URL, { signal: AbortSignal.timeout(3000) });
++  if (!res.ok) throw new Error(`Bridge returned ${res.status}`);
++  return res.json();
++}
++
++export function fillFields(form: HTMLFormElement, values: Record<string, number | null>) {
++  const missing: string[] = [];
++  for (const [name, value] of Object.entries(values)) {
++    const input = form.elements.namedItem(name) as HTMLInputElement | null;
++    if (value === null) missing.push(name);
++    else if (input) input.value = String(value);
++  }
++  return missing;
++}
+diff --git a/frontend/src/components/AccountStatus.tsx b/frontend/src/components/AccountStatus.tsx
+index 7f91ded..62c38e1 100644
+--- a/frontend/src/components/AccountStatus.tsx
++++ b/frontend/src/components/AccountStatus.tsx
+@@ -1,13 +1,14 @@
+ import { FormEvent, useRef, useState } from "react";
+ import { post, Risk, usd } from "../api";
+ import { loadSaved, PLANS, save, SETTINGS } from "../storage";
++import BridgeButton from "./BridgeButton";
+ import FloorGauge from "./FloorGauge";
+ 
+ const numbers = [
+   ["balance", "Balance"],
+   ["equity", "Equity"],
+-  ["reset_balance", "Balance at last 5 PM New York"],
+-  ["reset_equity", "Equity at last 5 PM New York"],
++  ["reset_balance", "Balance at daily reset"],
++  ["reset_equity", "Equity at daily reset"],
+ ] as const;
+ 
+ type Result = { risk: Risk; equity: number; initial: number };
+@@ -18,10 +19,15 @@ export default function AccountStatus() {
+   const [result, setResult] = useState<Result>();
+   const [error, setError] = useState("");
+   const requestId = useRef(0);
++  const formRef = useRef<HTMLFormElement>(null);
+ 
+-  function onFormChange(event: FormEvent<HTMLFormElement>) {
++  function invalidate() {
+     requestId.current += 1;
+     setResult(undefined);
++  }
++
++  function onFormChange(event: FormEvent<HTMLFormElement>) {
++    invalidate();
+     const data = new FormData(event.currentTarget);
+     const values: Record<string, string> = {};
+     for (const name of ["plan", "stage", "initial"]) {
+@@ -56,7 +62,7 @@ export default function AccountStatus() {
+   return (
+     <section>
+       <h3>Account status</h3>
+-      <form onSubmit={submit} onChange={onFormChange}>
++      <form ref={formRef} onSubmit={submit} onChange={onFormChange}>
+         <label>Plan
+           <select name="plan" value={plan} onChange={(e) => setPlan(e.target.value)}>
+             <option value="2step_nano">2 Step Nano</option>
+@@ -83,6 +89,7 @@ export default function AccountStatus() {
+           <label key={name}>{label}<input name={name} type="number" step="0.01" required /></label>
+         ))}
+         <button>Check status</button>
++        <BridgeButton formRef={formRef} onFilled={invalidate} />
+       </form>
+       {error && <p role="alert" className="bad">{error}</p>}
+       {result && (
+diff --git a/frontend/src/components/BridgeButton.tsx b/frontend/src/components/BridgeButton.tsx
+new file mode 100644
+index 0000000..c53013e
+--- /dev/null
++++ b/frontend/src/components/BridgeButton.tsx
+@@ -0,0 +1,39 @@
++import { RefObject, useState } from "react";
++import { fetchBridge, fillFields } from "../bridge";
++
++type Props = { formRef: RefObject<HTMLFormElement>; onFilled: () => void };
++
++export default function BridgeButton({ formRef, onFilled }: Props) {
++  const [note, setNote] = useState("");
++
++  async function fill() {
++    setNote("Reading MT5...");
++    try {
++      const a = await fetchBridge();
++      if (a.stale) {
++        setNote("MT5 data is old. Check that MT5 is open and connected.");
++        return;
++      }
++      const missing = fillFields(formRef.current!, {
++        balance: a.balance,
++        equity: a.equity,
++        reset_balance: a.reset_balance,
++        reset_equity: a.reset_equity,
++      });
++      onFilled();
++      setNote(
++        `Filled from your ${a.mode} account on ${a.server}. ` +
++        (missing.length ? "Enter the 5 PM New York values yourself: the bridge was not running then." : ""),
++      );
++    } catch {
++      setNote("Could not reach the MT5 bridge. Start it on this PC, or enter the numbers by hand.");
++    }
++  }
++
++  return (
++    <>
++      <button type="button" onClick={fill}>Fill from MT5</button>
++      {note && <p role="status">{note}</p>}
++    </>
++  );
++}
+diff --git a/frontend/src/components/GuardPanel.tsx b/frontend/src/components/GuardPanel.tsx
+index 07c5f45..9bce01c 100644
+--- a/frontend/src/components/GuardPanel.tsx
++++ b/frontend/src/components/GuardPanel.tsx
+@@ -1,6 +1,7 @@
+ import { FormEvent, useRef, useState } from "react";
+ import { GuardResult, post, TodayStats, usd } from "../api";
+ import { loadSaved, PLANS, save, SETTINGS } from "../storage";
++import BridgeButton from "./BridgeButton";
+ import MarketPanel from "./MarketPanel";
+ 
+ // Settings that rarely change. Balances and daily numbers are never saved,
+@@ -156,6 +157,7 @@ export default function GuardPanel() {
+                 />
+               </label>
+             ))}
++            <BridgeButton formRef={formRef} onFilled={clearVerdict} />
+             <p>Plan, stage, initial balance and limits are remembered in this browser. Enter balances fresh each time.</p>
+           </fieldset>
+           <fieldset className="guard-fields">
