@@ -25,6 +25,9 @@ KEEP_DAYS = 10
 MODES = {0: "demo", 1: "contest", 2: "real"}
 STORE = Path(__file__).with_name("reset_snapshots.json")
 
+DEAL_BUY, DEAL_SELL = 0, 1          # MT5 deal types (balance/credit rows are others)
+CLOSING = {1, 2, 3}                 # DEAL_ENTRY_OUT, INOUT, OUT_BY
+
 
 def shifted(now):
     """New York wall-clock time moved back 17 hours, so the day starts at 5 PM."""
@@ -38,6 +41,52 @@ def day_key(now):
 def seconds_since_reset(now):
     t = shifted(now)
     return t.hour * 3600 + t.minute * 60 + t.second
+
+
+def day_start_utc(now):
+    """UTC moment of the last 5 PM New York."""
+    t = shifted(now)
+    midnight = t.replace(hour=0, minute=0, second=0, microsecond=0)
+    return (midnight + timedelta(hours=17)).astimezone(timezone.utc)
+
+
+def summarize_deals(deals, start_ts, offset_s=0):
+    """Today's closed trades from MT5 deals. offset_s = broker server time minus UTC."""
+    positions = {}
+    for d in deals or ():
+        if d.type not in (DEAL_BUY, DEAL_SELL):
+            continue
+        t = d.time - offset_s
+        if t < start_ts:
+            continue
+        p = positions.setdefault(d.position_id, {"net": 0.0, "closed_at": None})
+        p["net"] += d.profit + d.commission + d.swap + getattr(d, "fee", 0.0)
+        if d.entry in CLOSING:
+            p["closed_at"] = max(p["closed_at"] or 0, t)
+    closed = sorted(
+        (p for p in positions.values() if p["closed_at"] is not None),
+        key=lambda p: p["closed_at"],
+    )
+    net = sum(p["net"] for p in closed)
+    streak = 0
+    for p in reversed(closed):
+        if p["net"] < 0:
+            streak += 1
+        else:
+            break
+    return {
+        "trades_today": len(closed),
+        "loss_today": round(max(0.0, -net), 2),   # net closed loss, 0 if you are up
+        "consecutive_losses": streak,
+    }
+
+
+def read_today(mt5, now, offset_hours):
+    start = day_start_utc(now)
+    deals = mt5.history_deals_get(start - timedelta(days=1), now + timedelta(days=1))
+    if deals is None:
+        return None
+    return summarize_deals(deals, start.timestamp(), offset_hours * 3600)
 
 
 class Tracker:
@@ -55,9 +104,9 @@ class Tracker:
             except (OSError, ValueError, AttributeError):
                 pass
 
-    def update(self, now, info):
+    def update(self, now, info, today=None):
         with self.lock:
-            self.latest = {**info, "at": now}
+            self.latest = {**info, "at": now, "today": today}
             key = f"{info['account']}:{day_key(now)}"
             if seconds_since_reset(now) < CAPTURE_SECONDS and key not in self.snapshots:
                 self.snapshots[key] = {"balance": info["balance"], "equity": info["equity"]}
@@ -90,6 +139,7 @@ class Tracker:
             "reset_equity": reset.get("equity"),
             "age_seconds": int(age),
             "stale": age > STALE_SECONDS,
+            "today": latest.get("today"),
         }
 
 
@@ -148,12 +198,13 @@ def make_handler(tracker, clock=lambda: datetime.now(timezone.utc)):
     return Handler
 
 
-def poll(mt5, tracker):
+def poll(mt5, tracker, offset_hours=0):
     while True:
         try:
             info = read_account(mt5)
             if info:
-                tracker.update(datetime.now(timezone.utc), info)
+                now = datetime.now(timezone.utc)
+                tracker.update(now, info, read_today(mt5, now, offset_hours))
         except Exception as error:  # keep running if MT5 hiccups
             print("MT5 read failed:", error)
         time.sleep(POLL_SECONDS)
@@ -162,6 +213,8 @@ def poll(mt5, tracker):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--path", help="full path to terminal64.exe, if you have several MT5 installs")
+    parser.add_argument("--server-offset", type=float, default=0,
+                        help="broker server time minus UTC, in hours (e.g. 2 or 3)")
     args = parser.parse_args()
     try:
         import MetaTrader5 as mt5
@@ -174,7 +227,7 @@ def main():
     if first is None:
         raise SystemExit("MT5 is open but not logged in to an account.")
     print(f"Connected to {first['server']} ({first['mode']} account). Press Ctrl+C to stop.")
-    threading.Thread(target=poll, args=(mt5, tracker), daemon=True).start()
+    threading.Thread(target=poll, args=(mt5, tracker, args.server_offset), daemon=True).start()
     try:
         ThreadingHTTPServer(("127.0.0.1", PORT), make_handler(tracker)).serve_forever()
     except KeyboardInterrupt:
