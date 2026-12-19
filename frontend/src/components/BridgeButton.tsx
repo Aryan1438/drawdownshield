@@ -27,13 +27,17 @@ export default function BridgeButton({ formRef, onFilled }: Props) {
       const missing = fillFields(formRef.current!, {
         balance: a.balance, equity: a.equity, reset_balance: rb, reset_equity: re,
       });
+      if (a.today) fillFields(formRef.current!, { ...a.today });
       if (rb !== null && re !== null) saveReset(String(rb), String(re), a.account);
       onFilled();
       setNote(
         `Filled from your ${a.mode} account on ${a.server}. ` +
         (missing.length
-          ? "Enter the balance and equity from the last 5 PM New York yourself. They will be remembered until the next one."
-          : `Daily reset values ${source}.`),
+          ? "Enter the balance and equity from the last 5 PM New York yourself. They will be remembered until the next one. "
+          : `Daily reset values ${source}. `) +
+        (a.today
+          ? "Trades, loss and loss streak filled from MT5 history (closed trades plus open positions opened today)."
+          : "Today's trades could not be read from MT5. Use the journal CSV or enter them by hand."),
       );
     } catch {
       setNote("Could not reach the MT5 bridge. Start it on this PC, or enter the numbers by hand.");

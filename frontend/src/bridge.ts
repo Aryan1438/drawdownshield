@@ -1,10 +1,17 @@
 // The MT5 bridge runs on the trader's own PC. The page reads it directly,
 // so account numbers never pass through any server.
+export type BridgeToday = {
+  trades_today: number;
+  loss_today: number;
+  consecutive_losses: number;
+};
+
 export type BridgeAccount = {
   account: string; server: string; currency: string; mode: string;
   balance: number; equity: number;
   reset_balance: number | null; reset_equity: number | null;
   age_seconds: number; stale: boolean;
+  today?: BridgeToday | null;   // missing on an older bridge, null if MT5 history failed
 };
 
 const URL = "http://127.0.0.1:8765/account";
