@@ -7,3 +7,8 @@ __pycache__/
 
 # Private balances captured by the MT5 bridge
 bridge/reset_snapshots.json
+.pytest_cache/
+structure.txt
+bridge_diff.txt
+*.patch
+bridge/reset_snapshots.json
